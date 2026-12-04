@@ -111,6 +111,1170 @@ const CloudDB = {
       console.error(`CloudDB.setDoc(${collection}, ${id}) error:`, e);
       throw e;
     }
+  },
+  makeDocId(customer, department, contractName) {
+    return `${customer}__${department}__${contractName}`.replace(/[\/\s]/g, '_');
+  },
+  async saveDossierFull(customer, department, contractName, dossierData, savePoints = false) {
+    const docId = this.makeDocId(customer, department, contractName);
+    const points = dossierData?.ilac_calculation?.points || [];
+    const mainDossier = JSON.parse(JSON.stringify(dossierData || {}));
+    delete mainDossier.ilac_points;
+    if (mainDossier.ilac_calculation) {
+      mainDossier.ilac_calculation.points = [];
+    }
+    // Keep main doc lean if global pricelist is used and local price_list is huge
+    if (mainDossier.price_list?.items?.length > 250) {
+      mainDossier.price_list = { ...mainDossier.price_list, items: [] };
+    }
+    await this.setDoc('dossiers', docId, {
+      customer: String(customer),
+      department: String(department),
+      contract_name: String(contractName),
+      status: String(dossierData?.status || 'Concept'),
+      duration_years: parseInt(dossierData?.settings?.duration_years) || 3,
+      total_points: points.length,
+      dossier_json: JSON.stringify(mainDossier),
+      updated_at: new Date().toISOString()
+    });
+    if (savePoints) {
+      await this.setDoc('dossier_points', docId, {
+        points_count: points.length,
+        points_json: JSON.stringify(points)
+      });
+    }
+  },
+  async saveDocument(collection, id, data) {
+    return this.setDoc(collection, id, { dossier_json: JSON.stringify(data) });
+  }
+};
+
+// =============================================================================
+// CLIENT-SIDE ILAC & PRICELIST ENGINE (Voor Online / GitHub Pages Modus)
+// 1-op-1 pariteit met backend/ilac_engine.py & backend/pricelist_engine.py
+// =============================================================================
+const ClientIlacEngine = {
+  round2(v) {
+    return Math.round((Number(v) || 0) * 100) / 100;
+  },
+  round1(v) {
+    return Math.round((Number(v) || 0) * 10) / 10;
+  },
+  parseIlacVolume(volStr, gramPerPompslag = 1.5, mlPerSecond = 1.0) {
+    if (volStr === null || volStr === undefined || volStr === '') return [0.0, 'unit', '0'];
+    const s = String(volStr).trim();
+    const sLow = s.toLowerCase();
+    if (sLow.includes('niet van toepassing') || ['0', '0.0', 'none', '-'].includes(sLow)) {
+      return [0.0, 'nvt', 'N.v.t.'];
+    }
+    const m = s.match(/^([0-9]+(?:[.,][0-9]+)?)\s*(.*)$/);
+    if (!m) return [0.0, 'unit', s];
+    const val = parseFloat(m[1].replace(',', '.')) || 0.0;
+    const unitRaw = (m[2] || '').trim().toLowerCase();
+
+    if (['pompslag', 'pompslagen', 'slag', 'slagen'].some(p => unitRaw.includes(p))) {
+      const factor = parseFloat(gramPerPompslag) || 1.5;
+      const gVal = this.round2(val * factor);
+      return [gVal, 'g', `${Math.round(val)} slagen (${gVal.toFixed(1)} g)`];
+    }
+    if (['seconde', 'seconden', 'sec'].some(p => unitRaw.includes(p))) {
+      const factor = parseFloat(mlPerSecond) || 1.0;
+      const mlVal = this.round2(val * factor);
+      return [mlVal, 'ml', `${Math.round(val)} sec (${mlVal.toFixed(1)} ml)`];
+    }
+    if (unitRaw.includes('milliliter') || unitRaw === 'ml') {
+      return [val, 'ml', `${val.toFixed(1)} ml`];
+    }
+    if (unitRaw.includes('gram') || unitRaw === 'g' || unitRaw === 'gr') {
+      return [val, 'g', `${val.toFixed(1)} g`];
+    }
+    if (unitRaw.includes('liter') || unitRaw === 'l') {
+      return [val, 'L', `${val.toFixed(2)} L`];
+    }
+    if (unitRaw.includes('kilogram') || unitRaw === 'kg') {
+      return [val * 1000.0, 'g', `${val.toFixed(1)} kg`];
+    }
+    if (unitRaw.includes('stuk') || unitRaw.includes('pcs')) {
+      return [val, 'stuks', `${Math.round(val)} stuks`];
+    }
+    return [val, 'unit', s];
+  },
+
+  parseIntervalToDays(intervalVal, unitOfTime = 'D') {
+    if (intervalVal === null || intervalVal === undefined || String(intervalVal).trim() === '') return null;
+    const val = parseFloat(String(intervalVal).replace(',', '.'));
+    if (isNaN(val) || val <= 0) return null;
+    const u = String(unitOfTime || 'D').trim().toUpperCase();
+    if (u === 'W') return val * 7.0;
+    if (u === 'M') return val * (365.0 / 12.0);
+    if (u === 'Y') return val * 365.0;
+    return val;
+  },
+
+  parseIlacWorkbook(arrayBuffer, filename, gramPerPompslag = 1.5, mlPerSecond = 1.0) {
+    if (typeof XLSX === 'undefined') {
+      throw new Error('SheetJS (XLSX) bibliotheek is niet geladen.');
+    }
+    const wb = XLSX.read(arrayBuffer, { type: 'array' });
+    let wsName = wb.SheetNames[0];
+    for (const sn of wb.SheetNames) {
+      const rowsCheck = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: null });
+      if (rowsCheck.length >= 5) {
+        wsName = sn;
+        break;
+      }
+    }
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wsName], { header: 1, defval: null });
+    if (!rows || rows.length < 2) {
+      throw new Error('Geen geldige ILAC-regels gevonden in het Excel-bestand.');
+    }
+
+    const row1 = rows[0] || [];
+    const row2 = rows[1] || [];
+    const maxCol = Math.max(row1.length, row2.length);
+    const headers = {};
+    for (let c = 0; c < maxCol; c++) {
+      const v1 = row1[c] !== null && row1[c] !== undefined ? String(row1[c]).trim() : '';
+      const v2 = row2[c] !== null && row2[c] !== undefined ? String(row2[c]).trim() : '';
+      headers[c] = v1 || v2 || `Col_${c + 1}`;
+    }
+
+    let colDept = null, colLoc = null, colMachine = null, colPart = null, colMaint = null;
+    let colCount = null, colTool = null, colUnitTime = null, colProd = null, colVol = null;
+    let colTimeMins = null, colShortRemark = null;
+    const taskCols = {};
+
+    for (const [cStr, h] of Object.entries(headers)) {
+      const c = parseInt(cStr, 10);
+      const hl = h.toLowerCase();
+      if (hl.includes('department') || hl.includes('afdeling')) colDept = c;
+      else if (hl === 'location' || hl === 'locatie') colLoc = c;
+      else if (hl === 'machine') colMachine = c;
+      else if ((hl.includes('machine part') || hl.includes('machinedeel')) && !hl.includes('id') && !hl.includes('order') && !hl.includes('uid')) colPart = c;
+      else if ((hl.includes('maintenance part') || hl.includes('onderhoudspunt')) && !hl.includes('id') && !hl.includes('uid')) colMaint = c;
+      else if (hl === 'number' || hl === 'aantal') colCount = c;
+      else if (hl === 'tool') colTool = c;
+      else if (hl.includes('unit of time') || hl.includes('tijdseenheid')) colUnitTime = c;
+      else if (hl === 'product') colProd = c;
+      else if (hl === 'volume') colVol = c;
+      else if (hl.includes('short remark') || hl.includes('korte opmerking')) colShortRemark = c;
+      else if (hl.includes('time in minutes') || hl.includes('tijd in minuten')) colTimeMins = c;
+      else if (['visuele', 'smeren', 'vervangen', 'oliewissel', 'staalname', 'bijvullen', 'reinigen'].some(t => hl.includes(t))) {
+        taskCols[c] = h;
+      }
+    }
+
+    for (let c = 17; c < Math.min(24, maxCol); c++) {
+      if (!(c in taskCols) && c !== colUnitTime && c !== colProd) {
+        const h = headers[c] || `Taak_${c + 1}`;
+        const hl = h.toLowerCase();
+        if (h && !hl.includes('unit') && !hl.includes('tijdseenheid') && !hl.includes('color') && !hl.includes('print') && !hl.includes('product')) {
+          taskCols[c] = h;
+        }
+      }
+    }
+
+    const r2First = row2[0] ? String(row2[0]).trim() : '';
+    const startIdx = ['Afdeling', 'Department', 'Locatie'].includes(r2First) ? 2 : 1;
+    const points = [];
+    let pointIdCounter = 1;
+
+    for (let r = startIdx; r < rows.length; r++) {
+      const row = rows[r] || [];
+      const deptVal = colDept !== null && row[colDept] !== null && row[colDept] !== undefined ? String(row[colDept]).trim() : '';
+      const locVal = colLoc !== null && row[colLoc] !== null && row[colLoc] !== undefined ? String(row[colLoc]).trim() : '';
+      const prodVal = colProd !== null && row[colProd] !== null && row[colProd] !== undefined ? String(row[colProd]).trim() : '';
+      if (!deptVal && !locVal && !prodVal) continue;
+
+      const machineVal = colMachine !== null && row[colMachine] != null ? String(row[colMachine]).trim() : '';
+      const partVal = colPart !== null && row[colPart] != null ? String(row[colPart]).trim() : '';
+      const maintVal = colMaint !== null && row[colMaint] != null ? String(row[colMaint]).trim() : '';
+
+      let countVal = 1;
+      if (colCount !== null && row[colCount] != null && row[colCount] !== '') {
+        const parsedC = parseInt(row[colCount], 10);
+        if (!isNaN(parsedC) && parsedC > 0) countVal = parsedC;
+      }
+
+      const toolVal = colTool !== null && row[colTool] != null ? String(row[colTool]).trim() : '';
+      const timeUnitVal = colUnitTime !== null && row[colUnitTime] != null && String(row[colUnitTime]).trim() !== '' ? String(row[colUnitTime]).trim() : 'D';
+      const volRaw = colVol !== null && row[colVol] != null ? String(row[colVol]).trim() : '';
+      const remarkRaw = colShortRemark !== null && row[colShortRemark] != null ? String(row[colShortRemark]).trim() : '';
+
+      let timeMins = 0.0;
+      if (colTimeMins !== null && row[colTimeMins] != null && row[colTimeMins] !== '') {
+        const parsedM = parseFloat(String(row[colTimeMins]).replace(',', '.'));
+        if (!isNaN(parsedM)) timeMins = parsedM;
+      }
+
+      const [volNum, volStdUnit, volDisplay] = this.parseIlacVolume(volRaw, gramPerPompslag, mlPerSecond);
+      const prodName = prodVal || 'Niet van toepassing';
+
+      const tasks = [];
+      for (const [tcStr, tname] of Object.entries(taskCols)) {
+        const tc = parseInt(tcStr, 10);
+        const tVal = row[tc];
+        if (tVal !== null && tVal !== undefined && String(tVal).trim() !== '') {
+          const intervalDays = this.parseIntervalToDays(tVal, timeUnitVal);
+          if (intervalDays && intervalDays > 0) {
+            tasks.push({
+              task_name: tname,
+              interval_raw: tVal,
+              unit_of_time: timeUnitVal,
+              interval_days: this.round1(intervalDays),
+              annual_frequency: Math.round((365.0 / intervalDays) * 1000) / 1000
+            });
+          }
+        }
+      }
+
+      points.push({
+        point_id: `P_${String(pointIdCounter).padStart(4, '0')}`,
+        row_num: r + 1,
+        department: deptVal,
+        location: locVal,
+        machine: machineVal,
+        machine_part: partVal,
+        maintenance_part: maintVal,
+        point_count: countVal,
+        tool: toolVal,
+        product_name: prodName,
+        volume_raw: volRaw,
+        volume_numeric: volNum,
+        volume_unit: volStdUnit,
+        volume_display: volDisplay,
+        short_remark: remarkRaw,
+        time_in_minutes: timeMins,
+        tasks: tasks
+      });
+      pointIdCounter++;
+    }
+
+    return {
+      filename: filename,
+      total_points: points.length,
+      task_categories: Object.values(taskCols),
+      points: points
+    };
+  },
+
+  parseVolumeString(contentStr) {
+    if (!contentStr) return [1.0, 'unit'];
+    const s = String(contentStr).trim().toLowerCase();
+    const mMl = s.match(/([0-9]+(?:\.[0-9]+)?)\s*ml/);
+    if (mMl) return [parseFloat(mMl[1]) / 1000.0, 'L'];
+    const mL = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:liter|l\b)/);
+    if (mL) return [parseFloat(mL[1]), 'L'];
+    const mG = s.match(/([0-9]+(?:\.[0-9]+)?)\s*g(?:ram)?/);
+    if (mG) return [parseFloat(mG[1]) / 1000.0, 'kg'];
+    const mKg = s.match(/([0-9]+(?:\.[0-9]+)?)\s*kg/);
+    if (mKg) return [parseFloat(mKg[1]), 'kg'];
+    const mSt = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:stuks?|pcs?|st\b)/);
+    if (mSt) return [parseFloat(mSt[1]), 'stuks'];
+    return [1.0, 'unit'];
+  },
+
+  parsePriceListWorkbook(arrayBuffer, filename) {
+    if (typeof XLSX === 'undefined') throw new Error('SheetJS (XLSX) niet beschikbaar.');
+    const wb = XLSX.read(arrayBuffer, { type: 'array' });
+    const items = [];
+    for (const sheetname of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetname], { header: 1, defval: null });
+      let currentProduct = sheetname.trim();
+      let currentItem = null;
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r] || [];
+        const [c1, c2, c3, c4, c5, c6, c7, c8] = row;
+        if (c1 && typeof c1 === 'string' && !c2 && !c3 && !c4) {
+          const txt = c1.trim();
+          if (txt && !txt.startsWith('*') && txt.length > 2 && !txt.toLowerCase().includes('prijs')) {
+            currentProduct = txt;
+            currentItem = null;
+            continue;
+          }
+        }
+        if (c1 && ['artikelnr', 'artikelnr.', 'art.nr'].includes(String(c1).trim().toLowerCase())) {
+          currentItem = null;
+          continue;
+        }
+        let artNr = null;
+        if (c1 !== null && c1 !== undefined) {
+          if (typeof c1 === 'number' && c1 > 0) artNr = String(Math.trunc(c1));
+          else if (typeof c1 === 'string' && /^\d+$/.test(c1.trim())) artNr = c1.trim();
+        }
+        if (artNr) {
+          let price = null;
+          for (const pc of [c7, c6, c8, c5]) {
+            if (typeof pc === 'number' && pc > 0) { price = this.round2(pc); break; }
+          }
+          let qty = (typeof c4 === 'number' && c4 > 0) ? Math.trunc(c4) : 1;
+          let extraDesc = '';
+          for (const dc of [c4, c3]) {
+            if (typeof dc === 'string' && dc.trim().length > 1 && dc.trim() !== '*') { extraDesc = dc.trim(); break; }
+          }
+          const content = (c2 && c2 !== '*') ? String(c2).trim() : '';
+          const packaging = (c3 && c3 !== '*' && c3 !== extraDesc) ? String(c3).trim() : '';
+          const [volNum, volUnit] = this.parseVolumeString(content || extraDesc);
+          let fullName = currentProduct;
+          if (extraDesc && extraDesc.toLowerCase() !== currentProduct.toLowerCase()) {
+            fullName = `${currentProduct} - ${extraDesc}`.trim();
+            if (content && !fullName.includes(content)) fullName += ` (${content})`;
+          } else if (content || packaging) {
+            fullName = `${currentProduct} (${content} ${packaging})`.trim();
+          }
+          if (price) {
+            currentItem = {
+              article_nr: artNr,
+              product_name: currentProduct,
+              description: fullName,
+              category: sheetname.trim(),
+              content: content,
+              packaging: packaging || (fullName.toLowerCase().includes('spuitbus') ? 'spuitbus' : 'stuks'),
+              unit_price: price,
+              volume_val: volNum,
+              volume_unit: volUnit,
+              tiers: [{ min_qty: qty, unit_price: price }],
+              discount_pct: 0.0,
+              net_price: price,
+              is_custom: false
+            };
+            items.push(currentItem);
+          } else {
+            currentItem = null;
+          }
+        } else if (currentItem !== null) {
+          let tierQty = (typeof c4 === 'number' && c4 > 1) ? Math.trunc(c4) : ((typeof c3 === 'number' && c3 > 1) ? Math.trunc(c3) : null);
+          let tierPrice = null;
+          for (const pc of [c6, c5, c7, c8]) {
+            if (typeof pc === 'number' && pc > 0) { tierPrice = this.round2(pc); break; }
+          }
+          if (tierQty && tierPrice && !currentItem.tiers.some(t => t.min_qty === tierQty)) {
+            currentItem.tiers.push({ min_qty: tierQty, unit_price: tierPrice });
+            currentItem.tiers.sort((a, b) => (a.min_qty || 1) - (b.min_qty || 1));
+          }
+        }
+      }
+    }
+    return { filename, total_items: items.length, items };
+  },
+
+  normalizeProductName(p) {
+    const pClean = String(p || '').toLowerCase().replace(/interflon/g, '').trim();
+    const isAero = ['(aerosol)', 'aerosol', 'spuitbus'].some(w => pClean.includes(w));
+    let pBase = pClean.replace(/[(\[{].*?[)\]}]/g, '');
+    pBase = pBase.replace(/\s*-\s*(ls|lube-shuttle|shuttle|service pack|vulpomp)/gi, '');
+    pBase = pBase.split(/\s+/).join(' ').trim();
+    return [pBase, isAero];
+  },
+
+  getTierPrice(tiers, quantity) {
+    if (!Array.isArray(tiers) || tiers.length === 0) return [null, 1];
+    const sorted = [...tiers].sort((a, b) => (a.min_qty || 1) - (b.min_qty || 1));
+    const qty = parseFloat(quantity) || 1.0;
+    let bestPrice = sorted[0].unit_price || 0.0;
+    let bestMin = sorted[0].min_qty || 1;
+    for (const t of sorted) {
+      if (qty >= (parseFloat(t.min_qty) || 1)) {
+        bestPrice = t.unit_price ?? bestPrice;
+        bestMin = t.min_qty || 1;
+      }
+    }
+    return [this.round2(bestPrice), bestMin];
+  },
+
+  matchToolToPricelist(toolName, pricelistItems) {
+    if (!toolName || !Array.isArray(pricelistItems) || !pricelistItems.length) return [];
+    const tl = toolName.toLowerCase().trim();
+    const preferredCats = ['Hulpmaterialen', 'Automatic lubrication', 'Interflon hardware', 'Diversen'];
+    let keywords = [tl];
+    if (tl.includes('accugreaser') || tl.includes('vetpistool')) keywords = ['lube-shuttle grease gun', 'lube-shuttle tg', 'one hand grease gun', 'grease gun'];
+    else if (tl.includes('cls filler') || tl.includes('vulpomp')) keywords = ['zuig- en vulpomp', 'vulpomp', 'filling set', 'vatpomp'];
+    else if (tl.includes('staalname')) keywords = ['staalnamepompje', 'staalname', 'tube'];
+    else if (tl.includes('single point lubricator') || tl.includes('spl')) keywords = ['single point lubricator', 'filling set', 'bracket', 'terugslagventiel'];
+    else if (tl.includes('service pack')) keywords = ['servicepack', 'service pack', 'single point lubricator'];
+    else if (tl.includes('oliekan')) keywords = ['kraan', 'schenkkan', 'jerrycan', 'zuig- en vulpomp'];
+    else if (tl.includes('spuitbus') || tl.includes('spray')) keywords = ['handgreep', 'spuitlans', 'nevelsysteem'];
+
+    const seen = new Set();
+    const matches = [];
+    for (const it of pricelistItems) {
+      const art = it.article_nr;
+      if (seen.has(art)) continue;
+      const desc = String(it.description || '').toLowerCase();
+      let score = 0;
+      for (const kw of keywords) { if (desc.includes(kw)) score += 40; }
+      if (preferredCats.includes(it.category || '')) score += 10;
+      if (score > 0) { seen.add(art); matches.push([score, it]); }
+    }
+    matches.sort((a, b) => b[0] - a[0]);
+    return matches.slice(0, 4).map(m => m[1]);
+  },
+
+  findCandidatePackagings(prodName, pricelistItems, toolName = '') {
+    if (!Array.isArray(pricelistItems) || !pricelistItems.length || !prodName) return [];
+    const pClean = String(prodName).toLowerCase().replace(/interflon/g, '').trim();
+    const [baseName, isAerosol] = this.normalizeProductName(prodName);
+    const toolLower = String(toolName || '').toLowerCase();
+
+    const isServicePack = toolLower.includes('service pack') || toolLower.includes('servicepack') || pClean.includes('service pack') || pClean.includes('servicepack');
+    const isIspl = (toolLower.includes('single point lubricator') || toolLower.includes('ispl') || toolLower.includes('spl') || pClean.includes('single point lubricator') || pClean.includes('ispl')) && !isServicePack;
+    const wantsAerosol = isAerosol || ['spuitbus', 'aerosol', 'spray'].some(w => toolLower.includes(w));
+    const wantsLubeShuttle = ['ls', 'lube-shuttle', 'shuttle'].some(w => pClean.includes(w)) || toolLower.includes('accugreaser');
+    const wantsBulk = ['vulpomp', 'cls filler', 'oliekan', 'vatpomp', 'bulk'].some(w => toolLower.includes(w));
+
+    const allPackagings = [];
+    const seenArticles = new Set();
+
+    if (isServicePack) {
+      const lubCode = baseName.replace(/service\s*pack/gi, '').trim();
+      const lubToks = lubCode.split(/[\s\-_/]+/).filter(w => w && !['grease', 'oil', 'lube', 'vet', 'olie', 'stuks'].includes(w));
+      for (const it of pricelistItems) {
+        const desc = String(it.description || '').toLowerCase();
+        const cat = String(it.category || '').toLowerCase();
+        const art = String(it.article_nr || '').trim();
+        if ((desc.includes('servicepack') || desc.includes('service pack') || cat.includes('servicepack')) && lubToks.length && lubToks.every(t => desc.includes(t))) {
+          if (art && !seenArticles.has(art)) { seenArticles.add(art); allPackagings.push(it); }
+        }
+      }
+    } else if (isIspl) {
+      const lubCode = baseName.replace(/single\s*point\s*lubricator|ispl|125ml|60ml|250ml/gi, '').trim();
+      const lubToks = lubCode.split(/[\s\-_/]+/).filter(w => w && !['grease', 'oil', 'lube', 'vet', 'olie', 'stuks'].includes(w));
+      for (const it of pricelistItems) {
+        const desc = String(it.description || '').toLowerCase();
+        const pn = String(it.product_name || '').toLowerCase();
+        const art = String(it.article_nr || '').trim();
+        if ((desc.includes('single point lubricator') || pn.includes('single point lubricator')) && !desc.includes('servicepack')) {
+          if (['leeg', 'batterij', 'terugslagventiel', 'filling set', 'bracket', 'connect'].some(acc => desc.includes(acc))) continue;
+          if (lubToks.length && lubToks.every(t => desc.includes(t))) {
+            if (art && !seenArticles.has(art)) { seenArticles.add(art); allPackagings.push(it); }
+          }
+        }
+      }
+    } else {
+      for (const it of pricelistItems) {
+        const [itBase] = this.normalizeProductName(it.product_name || '');
+        const art = String(it.article_nr || '').trim();
+        if (itBase && itBase === baseName) {
+          if (art && !seenArticles.has(art)) { seenArticles.add(art); allPackagings.push(it); }
+        } else if (!itBase) {
+          const desc = String(it.description || '').toLowerCase();
+          if (desc.startsWith(baseName + ' -') || desc.startsWith(baseName + ' (')) {
+            if (art && !seenArticles.has(art)) { seenArticles.add(art); allPackagings.push(it); }
+          }
+        }
+      }
+    }
+
+    const scorePackaging = (m) => {
+      const pkg = String(m.packaging || '').toLowerCase();
+      const cnt = String(m.content || '').toLowerCase();
+      const desc = String(m.description || '').toLowerCase();
+      const [, itAero] = this.normalizeProductName(m.product_name || '');
+      const isItAero = itAero || pkg.includes('spuitbus') || pkg.includes('aerosol') || desc.includes('spuitbus');
+      let score = 0;
+      if (isServicePack) {
+        if (toolLower.includes('250 ml') && desc.includes('250 ml')) score += 120;
+        else if (toolLower.includes('60 ml') && desc.includes('60 ml')) score += 120;
+        else if (toolLower.includes('125 ml') && desc.includes('125 ml')) score += 120;
+        else if (toolLower.includes('500 ml') && desc.includes('500 ml')) score += 120;
+        else score += 50;
+      } else if (isIspl) {
+        if ((toolLower.includes('125') || pClean.includes('125')) && desc.includes('125 ml')) score += 120;
+        else if ((toolLower.includes('60') || pClean.includes('60')) && desc.includes('60 ml')) score += 120;
+        else if ((toolLower.includes('250') || pClean.includes('250')) && desc.includes('250 ml')) score += 120;
+        score += 50;
+      } else if (wantsLubeShuttle) {
+        if (pkg.includes('lube-shuttle') || pkg.includes('shuttle') || desc.includes('lube-shuttle')) score += 100;
+        else if (pkg.includes('patroon') || pkg.includes('patr') || pkg.includes('cartridge')) score += 60;
+      } else if (wantsBulk) {
+        if (['vat', 'emmer', 'jerrycan', 'can', 'drum', 'pail'].some(w => pkg.includes(w))) score += 100;
+        if (['13 liter', '16 kg', '20 l', '20 liter', '50 kg', '60 l', '120 kg', '180 kg', '200 l'].some(w => cnt.includes(w))) score += 60;
+      } else if (wantsAerosol) {
+        if (isItAero) score += 100;
+      } else {
+        if (!isItAero) score += 20;
+      }
+      return score;
+    };
+
+    allPackagings.sort((a, b) => scorePackaging(b) - scorePackaging(a));
+    return allPackagings;
+  },
+
+  calculateIlacRequirements(points, opts = {}) {
+    const years = Math.max(1, parseInt(opts.contract_years) || 3);
+    const contractDays = years * 365.0;
+    const pricelistItems = opts.pricelist_items || [];
+    const manualItems = opts.manual_items || [];
+    const gramPerPompslag = parseFloat(opts.gram_per_pompslag) || 1.5;
+    const mlPerSecond = parseFloat(opts.ml_per_second) || 1.0;
+    const packagingOverrides = opts.packaging_overrides || {};
+    const unitsOverrides = opts.units_overrides || {};
+    const tierOverrides = opts.tier_overrides || {};
+    const globalDiscountPct = opts.global_discount_pct;
+    const categoryDiscounts = opts.category_discounts || {};
+    const manualProductOverrides = opts.manual_product_overrides || {};
+
+    const productTotals = {};
+    const evaluatedLongTasks = [];
+    let recurringExecutionMinutesPerYear = 0.0;
+    let oneOffExecutionMinutes = 0.0;
+    let recurringOilAnalysesPerYear = 0.0;
+    let oneOffOilAnalyses = 0.0;
+    const detectedToolsMap = {};
+
+    for (const pt of (points || [])) {
+      const count = parseInt(pt.point_count) || 1;
+      const mins = parseFloat(pt.time_in_minutes) || 0.0;
+      const remark = String(pt.short_remark || '').toLowerCase();
+      const prod = pt.product_name || '';
+      const tool = String(pt.tool || 'Standaard').trim() || 'Standaard';
+
+      if (tool && !['niet van toepassing', 'none', '-', 'visueel'].includes(tool.toLowerCase())) {
+        if (!detectedToolsMap[tool]) {
+          detectedToolsMap[tool] = { tool_name: tool, point_count: 0, sample_points: [] };
+        }
+        detectedToolsMap[tool].point_count += count;
+        if (detectedToolsMap[tool].sample_points.length < 3) {
+          detectedToolsMap[tool].sample_points.push(`${pt.machine || ''} - ${pt.maintenance_part || ''}`);
+        }
+      }
+
+      for (const t of (pt.tasks || [])) {
+        const tname = String(t.task_name || '');
+        const intervalD = parseFloat(t.interval_days) || 0;
+        const freq = parseFloat(t.annual_frequency) || 0;
+        const isOneOffTask = years > 1 ? (intervalD >= contractDays - 0.5) : (intervalD > 365.5);
+
+        if (isOneOffTask) {
+          oneOffExecutionMinutes += mins;
+          if (['analyse', 'staalname', 'staal', 'bemonstering'].some(w => tname.toLowerCase().includes(w))) {
+            oneOffOilAnalyses += count;
+          }
+        } else {
+          recurringExecutionMinutesPerYear += (mins * freq);
+          if (['analyse', 'staalname', 'staal', 'bemonstering'].some(w => tname.toLowerCase().includes(w))) {
+            recurringOilAnalysesPerYear += (count * freq);
+          }
+        }
+      }
+
+      if (!prod || ['niet van toepassing', 'none', '-'].includes(prod.toLowerCase())) continue;
+
+      let volStd = parseFloat(pt.volume_numeric) || 0.0;
+      let stdUnit = pt.volume_unit || 'unit';
+      if (pt.volume_raw) {
+        const parsedV = this.parseIlacVolume(pt.volume_raw, gramPerPompslag, mlPerSecond);
+        volStd = parsedV[0];
+        stdUnit = parsedV[1];
+      }
+
+      const comboKey = `${prod}___${tool}`;
+      if (!productTotals[comboKey]) {
+        productTotals[comboKey] = {
+          product_name: prod,
+          tool: tool,
+          combo_key: comboKey,
+          points_count: 0,
+          single_pass_minutes: 0.0,
+          annual_volume: 0.0,
+          volume_unit: stdUnit,
+          tasks_summary: {},
+          total_contract_volume: 0.0,
+          long_interval_points: 0
+        };
+      }
+      productTotals[comboKey].points_count += count;
+      productTotals[comboKey].single_pass_minutes += mins;
+
+      for (const t of (pt.tasks || [])) {
+        const tname = String(t.task_name || '');
+        const intervalD = parseFloat(t.interval_days) || 0;
+        const freq = parseFloat(t.annual_frequency) || 0;
+        const isOneOffTask = years > 1 ? (intervalD >= contractDays - 0.5) : (intervalD > 365.5);
+        const isReservoirCheck = (tname.toLowerCase().includes('bijvullen') || remark.includes('top-up') || remark.includes('indien nodig')) && intervalD <= 14 && volStd >= 1.0 && stdUnit === 'L';
+
+        let annVol = 0.0;
+        if (isReservoirCheck) {
+          annVol = count * Math.max(0.5, volStd * 0.15);
+        } else if (isOneOffTask) {
+          productTotals[comboKey].long_interval_points += count;
+          evaluatedLongTasks.push({
+            point_id: pt.point_id,
+            machine: pt.machine,
+            maintenance_part: pt.maintenance_part,
+            product_name: prod,
+            tool: tool,
+            task_name: tname,
+            interval_days: intervalD,
+            interval_years: this.round1(intervalD / 365.0),
+            contract_years: years,
+            volume_numeric: volStd * count,
+            volume_unit: stdUnit,
+            status: intervalD > contractDays ? 'Buiten standaard contractduur' : 'Eenmalig binnen contractduur'
+          });
+          annVol = (count * volStd) / years;
+        } else {
+          const isDiscrete = tname.toLowerCase().includes('vervangen') || tool.toLowerCase().includes('service pack') || tool.toLowerCase().includes('single point lubricator') || tool.toLowerCase().includes('ispl') || prod.toLowerCase().includes('service pack') || stdUnit === 'stuks';
+          const calcFreq = (isDiscrete && intervalD >= 14) ? Math.round(365.0 / intervalD) : freq;
+          annVol = count * volStd * calcFreq;
+        }
+        productTotals[comboKey].annual_volume += annVol;
+        productTotals[comboKey].tasks_summary[tname] = (productTotals[comboKey].tasks_summary[tname] || 0) + count;
+      }
+    }
+
+    const sortedEntries = Object.entries(productTotals).sort((a, b) => {
+      const cmp = a[1].product_name.localeCompare(b[1].product_name);
+      return cmp !== 0 ? cmp : a[1].tool.localeCompare(b[1].tool);
+    });
+
+    const aggregatedList = [];
+    let totalProductsCost = 0.0;
+
+    for (const [comboKey, pdata] of sortedEntries) {
+      const prodName = pdata.product_name;
+      const toolName = pdata.tool;
+      const totVol = this.round2(pdata.annual_volume * years);
+      pdata.total_contract_volume = totVol;
+      pdata.annual_volume = this.round2(pdata.annual_volume);
+      const prodUnit = pdata.volume_unit;
+
+      const candidates = this.findCandidatePackagings(prodName, pricelistItems, toolName);
+      let matchedItem = candidates.length ? candidates[0] : null;
+
+      if (packagingOverrides && typeof packagingOverrides === 'object') {
+        const overrideArt = String(packagingOverrides[comboKey] || packagingOverrides[prodName] || '');
+        if (overrideArt) {
+          const matchedOverride = pricelistItems.find(c => String(c.article_nr) === overrideArt);
+          if (matchedOverride) {
+            matchedItem = matchedOverride;
+            if (!candidates.some(c => String(c.article_nr) === overrideArt)) {
+              candidates.unshift(matchedOverride);
+            }
+          }
+        }
+      }
+
+      const isAerosolProd = prodName.toLowerCase().includes('aerosol') || prodName.toLowerCase().includes('spuitbus') || ['spuitbus', 'aerosol', 'spray'].some(w => toolName.toLowerCase().includes(w));
+      const normVol = (prodUnit === 'ml' || prodUnit === 'g') ? (totVol / 1000.0) : totVol;
+      const isSpLine = toolName.toLowerCase().includes('service pack') || toolName.toLowerCase().includes('servicepack') || prodName.toLowerCase().includes('service pack') || prodName.toLowerCase().includes('servicepack');
+      const isIsplLine = (toolName.toLowerCase().includes('single point lubricator') || prodName.toLowerCase().includes('ispl') || toolName.toLowerCase().includes('spl')) && !isSpLine;
+      const wantsLubeShuttle = ['ls', 'lube-shuttle', 'shuttle'].some(w => prodName.toLowerCase().includes(w)) || toolName.toLowerCase().includes('accugreaser');
+      const isRestrictedPack = isSpLine || isIsplLine || wantsLubeShuttle;
+
+      if (candidates.length && !isAerosolProd && !isRestrictedPack) {
+        for (const cand of candidates) {
+          const candVol = parseFloat(cand.volume_val) || 1.0;
+          if (normVol > 50 && candVol >= 10) { matchedItem = cand; break; }
+          else if (normVol > 10 && candVol >= 4) { matchedItem = cand; break; }
+        }
+      } else if (candidates.length && isAerosolProd) {
+        const spuitbussen = candidates.filter(c => String(c.packaging || '').toLowerCase().includes('spuitbus') || String(c.description || '').toLowerCase().includes('spuitbus'));
+        if (spuitbussen.length) matchedItem = spuitbussen[0];
+      }
+
+      let packagingDesc = 'Standaard verpakking';
+      let unitNetPrice = 0.0, artNr = '-', discountPct = 0.0, basePrice = 0.0;
+      let packVal = 1.0, packU = prodUnit, tiers = [], activeTierMin = 1, itemCategory = 'Smeermiddelen';
+
+      if (matchedItem) {
+        artNr = matchedItem.article_nr || '-';
+        packagingDesc = `${matchedItem.content || ''} ${matchedItem.packaging || ''}`.trim();
+        itemCategory = matchedItem.category || 'Smeermiddelen';
+        discountPct = parseFloat(matchedItem.discount_pct) || 0.0;
+        packVal = parseFloat(matchedItem.volume_val) || 1.0;
+        packU = matchedItem.volume_unit || prodUnit;
+        tiers = matchedItem.tiers || [];
+      }
+
+      const catKey = String(itemCategory || '').trim().toLowerCase();
+      let matchedCatDiscount = null;
+      if (categoryDiscounts && typeof categoryDiscounts === 'object') {
+        for (const [cName, cVal] of Object.entries(categoryDiscounts)) {
+          if (cVal !== null && cVal !== undefined && String(cVal).trim() !== '') {
+            const cClean = cName.trim().toLowerCase();
+            if (cClean === catKey) { matchedCatDiscount = parseFloat(cVal); break; }
+            if (cClean.includes('olie') && catKey.includes('olie') && cClean.includes('food') === catKey.includes('food')) { matchedCatDiscount = parseFloat(cVal); break; }
+            if (cClean.includes('vet') && catKey.includes('vet') && cClean.includes('food') === catKey.includes('food')) { matchedCatDiscount = parseFloat(cVal); break; }
+          }
+        }
+      }
+      if (matchedCatDiscount !== null && !isNaN(matchedCatDiscount)) discountPct = matchedCatDiscount;
+      else if (globalDiscountPct !== null && globalDiscountPct !== undefined && parseFloat(globalDiscountPct) > 0) discountPct = parseFloat(globalDiscountPct);
+
+      let packsNeeded = 0;
+      if (totVol > 0) {
+        if (isSpLine || isIsplLine || prodUnit === 'stuks') {
+          if (prodUnit === 'stuks') packsNeeded = Math.round(totVol);
+          else if (packagingDesc.includes('250') || toolName.includes('250')) packsNeeded = Math.round(totVol / 250.0);
+          else if (packagingDesc.includes('125') || toolName.includes('125')) packsNeeded = Math.round(totVol / 125.0);
+          else if (packagingDesc.includes('60') || toolName.includes('60')) packsNeeded = Math.round(totVol / 60.0);
+          else if (packagingDesc.includes('500') || toolName.includes('500')) packsNeeded = Math.round(totVol / 500.0);
+          else packsNeeded = Math.round(totVol / (packU === 'L' ? packVal * 1000.0 : (packVal > 0 ? packVal : 1.0)));
+          packsNeeded = Math.max(1, packsNeeded);
+        } else if (prodUnit === packU) {
+          packsNeeded = packVal > 0 ? Math.ceil(totVol / packVal) : Math.ceil(totVol);
+        } else if ((prodUnit === 'ml' && packU === 'L') || (prodUnit === 'g' && (packU === 'kg' || packU === 'L'))) {
+          packsNeeded = packVal > 0 ? Math.ceil((totVol / 1000.0) / packVal) : Math.ceil(totVol / 1000.0);
+        } else if (prodUnit === 'L' && packU === 'ml') {
+          packsNeeded = packVal > 0 ? Math.ceil((totVol * 1000.0) / packVal) : Math.ceil(totVol);
+        } else {
+          packsNeeded = packVal > 0 ? Math.ceil(totVol / packVal) : Math.ceil(totVol);
+        }
+      }
+
+      let isManualUnits = false;
+      if (unitsOverrides && typeof unitsOverrides === 'object') {
+        const ovU = unitsOverrides[comboKey] ?? unitsOverrides[prodName];
+        if (ovU !== null && ovU !== undefined && parseInt(ovU) > 0) {
+          packsNeeded = parseInt(ovU);
+          isManualUnits = true;
+        }
+      }
+
+      let isManualTier = false;
+      if (tierOverrides && typeof tierOverrides === 'object' && tiers.length) {
+        const ovT = tierOverrides[comboKey] ?? tierOverrides[prodName];
+        if (ovT !== null && ovT !== undefined) {
+          const targetMin = parseInt(ovT);
+          const matchingT = tiers.find(t => parseInt(t.min_qty || 1) === targetMin);
+          if (matchingT) {
+            basePrice = parseFloat(matchingT.unit_price) || 0.0;
+            activeTierMin = targetMin;
+            unitNetPrice = this.round2(basePrice * (1.0 - discountPct / 100.0));
+            isManualTier = true;
+          }
+        }
+      }
+
+      if (!isManualTier) {
+        if (tiers.length) {
+          const [tp, tMin] = this.getTierPrice(tiers, packsNeeded);
+          basePrice = tp;
+          activeTierMin = tMin;
+          unitNetPrice = this.round2(tp * (1.0 - discountPct / 100.0));
+        } else if (matchedItem) {
+          basePrice = parseFloat(matchedItem.unit_price) || 0.0;
+          unitNetPrice = this.round2(basePrice * (1.0 - discountPct / 100.0));
+          tiers = [{ min_qty: 1, unit_price: basePrice }];
+        }
+      }
+
+      let isMissingArticle = false, missingReason = '', isManualProduct = false;
+      if (manualProductOverrides && typeof manualProductOverrides === 'object') {
+        const mData = manualProductOverrides[comboKey] || manualProductOverrides[prodName];
+        if (mData && typeof mData === 'object') {
+          if (mData.article_nr) artNr = String(mData.article_nr);
+          if (mData.packaging) packagingDesc = String(mData.packaging);
+          if (mData.unit_price !== undefined && parseFloat(mData.unit_price) > 0) {
+            basePrice = parseFloat(mData.unit_price);
+            discountPct = parseFloat(mData.discount_pct ?? discountPct) || 0;
+            unitNetPrice = this.round2(basePrice * (1.0 - discountPct / 100.0));
+          }
+          if (mData.category) itemCategory = String(mData.category);
+          isManualProduct = true;
+        }
+      }
+
+      if (!isManualProduct && (!matchedItem || ['-', '', null, undefined].includes(artNr) || basePrice === 0.0)) {
+        isMissingArticle = true;
+        if (isIsplLine) {
+          const cleanP = prodName.replace(/Interflon Single Point Lubricator/gi, '').replace(/Interflon/gi, '').trim();
+          missingReason = `ISPL met ${cleanP} bestaat nog niet in catalogus - manueel invullen`;
+        } else if (isSpLine) {
+          missingReason = 'Servicepack bestaat nog niet in catalogus - manueel invullen';
+        } else {
+          missingReason = 'Product / verpakking bestaat nog niet in catalogus - manueel invullen';
+        }
+      }
+
+      const lineTotal = this.round2(packsNeeded * unitNetPrice);
+      totalProductsCost += lineTotal;
+
+      let annDisp = '', totDisp = '';
+      if (prodUnit === 'ml') {
+        annDisp = pdata.annual_volume < 1000 ? `${Math.round(pdata.annual_volume)} ml` : `${(pdata.annual_volume / 1000.0).toFixed(2)} L`;
+        totDisp = totVol < 1000 ? `${Math.round(totVol)} ml` : `${(totVol / 1000.0).toFixed(2)} L`;
+      } else if (prodUnit === 'g') {
+        annDisp = pdata.annual_volume < 1000 ? `${Math.round(pdata.annual_volume)} g` : `${(pdata.annual_volume / 1000.0).toFixed(2)} kg`;
+        totDisp = totVol < 1000 ? `${Math.round(totVol)} g` : `${(totVol / 1000.0).toFixed(2)} kg`;
+      } else if (prodUnit === 'L') {
+        annDisp = `${pdata.annual_volume.toFixed(2)} L`;
+        totDisp = `${totVol.toFixed(2)} L`;
+      } else {
+        annDisp = `${pdata.annual_volume.toFixed(1)} ${prodUnit}`;
+        totDisp = `${totVol.toFixed(1)} ${prodUnit}`;
+      }
+
+      const packOptions = candidates.map(c => ({
+        article_nr: c.article_nr,
+        description: c.description,
+        packaging: `${c.content || ''} ${c.packaging || ''}`.trim(),
+        unit_price: c.unit_price || 0.0,
+        net_price: c.net_price || 0.0,
+        volume_val: c.volume_val || 1.0,
+        volume_unit: c.volume_unit || prodUnit,
+        tiers: c.tiers || []
+      }));
+
+      aggregatedList.push({
+        combo_key: comboKey,
+        product_name: prodName,
+        tool: toolName,
+        points_count: pdata.points_count,
+        single_pass_minutes: this.round1(pdata.single_pass_minutes),
+        single_pass_hours: this.round2(pdata.single_pass_minutes / 60.0),
+        annual_volume_display: annDisp,
+        contract_volume_display: totDisp,
+        annual_volume_numeric: pdata.annual_volume,
+        contract_volume_numeric: totVol,
+        volume_unit: prodUnit,
+        packaging: packagingDesc,
+        article_nr: artNr,
+        category: itemCategory,
+        packages_needed: packsNeeded,
+        base_unit_price: basePrice,
+        discount_pct: discountPct,
+        net_unit_price: unitNetPrice,
+        line_total: lineTotal,
+        candidate_packagings: packOptions,
+        tiers: tiers,
+        active_tier_min: activeTierMin,
+        is_manual_units: isManualUnits,
+        is_manual_tier: isManualTier,
+        is_manual_product: isManualProduct,
+        is_missing_article: isMissingArticle,
+        missing_reason: missingReason,
+        tasks_breakdown: pdata.tasks_summary,
+        long_interval_points: pdata.long_interval_points
+      });
+    }
+
+    const toolChecklist = Object.entries(detectedToolsMap)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([toolName, tInfo]) => {
+        const suggestions = this.matchToolToPricelist(toolName, pricelistItems);
+        return {
+          tool_name: toolName,
+          point_count: tInfo.point_count,
+          sample_points: tInfo.sample_points,
+          status: 'pending',
+          suggested_items: suggestions.map(s => ({
+            article_nr: s.article_nr,
+            description: s.description,
+            category: s.category,
+            unit_price: s.unit_price || 0.0,
+            packaging: s.packaging || 'stuks',
+            tiers: s.tiers || []
+          })),
+          selected_article_nr: suggestions[0]?.article_nr || null,
+          recommended_qty: Math.max(1, Math.ceil(tInfo.point_count / 50))
+        };
+      });
+
+    let totalManualCost = 0.0;
+    const processedManual = (manualItems || []).map(m => {
+      const qty = parseFloat(m.qty) || 1.0;
+      let pr = parseFloat(m.unit_price) || 0.0;
+      const disc = parseFloat(m.discount_pct) || 0.0;
+      if (Array.isArray(m.tiers) && m.tiers.length) {
+        const [tp] = this.getTierPrice(m.tiers, qty);
+        pr = tp;
+      }
+      const net = this.round2(pr * (1.0 - disc / 100.0));
+      const isAnnual = m.item_type === 'Jaarlijks';
+      const tot = this.round2(qty * net * (isAnnual ? years : 1.0));
+      totalManualCost += tot;
+      return { ...m, net_price: net, line_total: tot };
+    });
+
+    const totalAnnualHours = recurringExecutionMinutesPerYear / 60.0;
+    const oneOffHours = oneOffExecutionMinutes / 60.0;
+    const autoDaysPerYear = totalAnnualHours > 0 ? Math.ceil(totalAnnualHours / 8.0) : 0;
+    const autoOneOffDays = oneOffHours > 0 ? Math.ceil(oneOffHours / 8.0) : 0;
+    const autoDaysYear1 = autoDaysPerYear + autoOneOffDays;
+
+    const summary = {
+      contract_years: years,
+      total_points: (points || []).length,
+      total_products_cost: this.round2(totalProductsCost),
+      total_manual_cost: this.round2(totalManualCost),
+      grand_total_phase1: this.round2(totalProductsCost + totalManualCost),
+      recurring_execution_minutes_per_year: this.round1(recurringExecutionMinutesPerYear),
+      recurring_execution_hours_per_year: this.round2(totalAnnualHours),
+      one_off_execution_minutes: this.round1(oneOffExecutionMinutes),
+      one_off_execution_hours: this.round2(oneOffHours),
+      time_calc_mode: 'line_total_v2',
+      auto_days_per_year: autoDaysPerYear,
+      auto_one_off_days: autoOneOffDays,
+      auto_days_year1: autoDaysYear1,
+      auto_oil_analyses_per_year: Math.trunc(recurringOilAnalysesPerYear),
+      auto_one_off_analyses: Math.trunc(oneOffOilAnalyses),
+      detected_tools: toolChecklist
+    };
+
+    return {
+      contract_years: years,
+      summary: summary,
+      aggregated_products: aggregatedList,
+      manual_items: processedManual,
+      long_interval_tasks: evaluatedLongTasks,
+      detected_tools: toolChecklist
+    };
+  },
+
+  calculateFase2Proposal(dossierObj) {
+    if (!dossierObj) return {};
+    const settings = dossierObj.settings = dossierObj.settings || {};
+    const years = Math.max(1, parseInt(settings.duration_years) || 3);
+    const fase2 = dossierObj.fase2 = dossierObj.fase2 || {};
+    const wh = fase2.work_hours = fase2.work_hours || {};
+
+    let productsCost = parseFloat(dossierObj.ilac_calculation?.summary?.total_products_cost) || 0.0;
+    const globalDisc = settings.global_discount_pct;
+    const catDiscs = settings.category_discounts || {};
+
+    let manualItems = [];
+    if (Array.isArray(fase2.material_groups) && fase2.material_groups.length) {
+      fase2.material_groups.forEach(g => manualItems.push(...(g.items || [])));
+    } else {
+      manualItems = dossierObj.ilac_calculation?.manual_items || [];
+    }
+
+    let hardwareCost = 0.0;
+    for (const m of manualItems) {
+      const qty = parseFloat(m.qty) || 1.0;
+      const unitP = parseFloat(m.unit_price) || 0.0;
+      const mCat = String(m.category || '').trim().toLowerCase();
+      let mDisc = parseFloat(m.discount_pct) || 0.0;
+      if (catDiscs && typeof catDiscs === 'object') {
+        for (const [ck, cv] of Object.entries(catDiscs)) {
+          if (cv !== null && cv !== undefined && String(cv).trim() !== '' && ck.trim().toLowerCase() === mCat) {
+            mDisc = parseFloat(cv);
+            break;
+          }
+        }
+      } else if (globalDisc !== null && globalDisc !== undefined && parseFloat(globalDisc) > 0) {
+        mDisc = parseFloat(globalDisc);
+      }
+      m.discount_pct = mDisc;
+      const net = this.round2(unitP * (1.0 - mDisc / 100.0));
+      m.net_price = net;
+      const isAnnual = m.item_type === 'Jaarlijks';
+      const lineTot = this.round2(qty * net * (isAnnual ? years : 1.0));
+      m.line_total = lineTot;
+      hardwareCost += lineTot;
+    }
+    hardwareCost = this.round2(hardwareCost);
+
+    // Doorsmeren & Doorsmeertijd
+    const doorsmerenList = fase2.doorsmeren || [];
+    let doorsmerenTotal = 0.0;
+    let doorsmerenHoursTotal = 0.0;
+    const doorsmerenBreakdown = [];
+    const aggProds = dossierObj.ilac_calculation?.aggregated_products || [];
+    const aggMap = {};
+    aggProds.forEach(ap => {
+      const sp = parseFloat(ap.single_pass_hours) || 0.0;
+      if (ap.combo_key) aggMap[ap.combo_key] = sp;
+      if (ap.product_name && !(ap.product_name in aggMap)) aggMap[ap.product_name] = sp;
+    });
+
+    for (const item of doorsmerenList) {
+      if (item.enabled) {
+        const baseU = parseFloat(item.base_units) || 0.0;
+        const mode = item.mode || 'units';
+        const inp = parseFloat(item.input_val ?? item.value ?? 0) || 0.0;
+        const extraU = mode === 'percentage' ? Math.ceil(baseU * (inp / 100.0)) : Math.ceil(inp);
+        const uPrice = parseFloat(item.unit_price ?? item.base_unit_price) || 0.0;
+        const lineCost = this.round2(extraU * uPrice);
+        doorsmerenTotal += lineCost;
+
+        const ckey = item.combo_key || item.product_name || '';
+        const suggestedHrs = this.round2(aggMap[ckey] ?? aggMap[item.product_name || ''] ?? (parseFloat(item.suggested_hours) || 0.0));
+        const isManualHrs = Boolean(item.is_manual_hours);
+        const itemHrs = (isManualHrs && item.hours !== undefined && item.hours !== null) ? Math.max(0, this.round2(item.hours)) : suggestedHrs;
+        doorsmerenHoursTotal += itemHrs;
+
+        doorsmerenBreakdown.push({
+          combo_key: item.combo_key,
+          product_name: item.product_name,
+          article_nr: item.article_nr || '-',
+          packaging: item.packaging || item.packaging_desc || '',
+          mode: mode,
+          input_val: inp,
+          base_units: baseU,
+          extra_units: extraU,
+          unit_price: uPrice,
+          line_total: lineCost,
+          suggested_hours: suggestedHrs,
+          hours: itemHrs,
+          is_manual_hours: isManualHrs
+        });
+      }
+    }
+    doorsmerenTotal = this.round2(doorsmerenTotal);
+    const doorsmerenHours = this.round2(doorsmerenHoursTotal);
+
+    const hourlyRatePartner = parseFloat(wh.hourly_rate_partner ?? 63.0);
+    const surchargePct = parseFloat(wh.partner_surcharge_pct ?? 15.0);
+    const partnerBilledRate = this.round2(hourlyRatePartner * (1.0 + surchargePct / 100.0));
+    wh.partner_billed_rate = partnerBilledRate;
+    const hoursPerDay = parseFloat(wh.hours_per_day) || 8.0;
+    const doorsmerenDays = (doorsmerenHours > 0 && hoursPerDay > 0) ? Math.ceil(doorsmerenHours / hoursPerDay) : 0;
+
+    const summary = dossierObj.ilac_calculation?.summary || {};
+    const daysPerYear = (summary.auto_days_per_year != null && summary.auto_days_per_year > 0) ? parseFloat(summary.auto_days_per_year) : (parseFloat(wh.work_days_per_year) || 65);
+    const autoOneOff = summary.auto_one_off_days ?? 0;
+    let baseDaysY1 = daysPerYear + parseFloat(autoOneOff || 0);
+    let auditOneOffDays = parseInt(autoOneOff || 0);
+    if (summary.auto_days_year1 != null && summary.auto_days_year1 > 0) {
+      baseDaysY1 = parseFloat(summary.auto_days_year1);
+    } else {
+      const prevDs = parseInt(wh.doorsmeren_days || 0);
+      const rawY1 = parseFloat(wh.work_days_year1 ?? (daysPerYear + parseFloat(autoOneOff || 0)));
+      baseDaysY1 = Math.max(daysPerYear, rawY1 - prevDs);
+      auditOneOffDays = Math.max(0, Math.trunc(baseDaysY1 - daysPerYear));
+    }
+
+    const daysY1 = baseDaysY1 + doorsmerenDays;
+    const oneOffDays = auditOneOffDays + doorsmerenDays;
+    const analysesPerYear = summary.auto_oil_analyses_per_year != null ? parseFloat(summary.auto_oil_analyses_per_year) : (parseFloat(wh.oil_analyses_per_year) || 0);
+
+    wh.work_days_year1 = Math.trunc(daysY1);
+    wh.work_days_per_year = Math.trunc(daysPerYear);
+    wh.audit_one_off_days = Math.trunc(auditOneOffDays);
+    wh.doorsmeren_hours = doorsmerenHours;
+    wh.doorsmeren_days = Math.trunc(doorsmerenDays);
+    wh.one_off_days = Math.trunc(oneOffDays);
+    wh.oil_analyses_per_year = Math.trunc(analysesPerYear);
+
+    const totalDays = years > 1 ? (daysY1 + daysPerYear * (years - 1)) : daysY1;
+    const totalPartnerHours = totalDays * hoursPerDay;
+    let partnerHoursCost = this.round2(totalPartnerHours * partnerBilledRate);
+
+    const km = parseFloat(wh.travel_km_per_day ?? 76.0);
+    const kmRate = parseFloat(wh.travel_rate_per_km ?? 1.75);
+    const travelCostPerDay = this.round2((km * kmRate) * (1.0 + surchargePct / 100.0));
+    wh.travel_cost_per_day = travelCostPerDay;
+    const totalTravelCost = this.round2(totalDays * travelCostPerDay);
+    let totalExecutionCost = this.round2(partnerHoursCost + totalTravelCost);
+
+    const doorsmerenPartnerHours = this.round1(doorsmerenDays * hoursPerDay);
+    const doorsmerenLaborCost = this.round2(doorsmerenPartnerHours * partnerBilledRate);
+    const doorsmerenTravelCost = this.round2(doorsmerenDays * travelCostPerDay);
+    const doorsmerenExecutionCost = this.round2(doorsmerenLaborCost + doorsmerenTravelCost);
+
+    // Management & Guidance ZONDER doorsmeer-uren
+    const interflonRate = parseFloat(wh.interflon_hourly_rate ?? 110.0);
+    const pmPct = parseFloat(wh.pm_pct ?? 15.0);
+    const supPct = parseFloat(wh.supervision_pct ?? 10.0);
+    const pmBaseDays = years > 1 ? (baseDaysY1 + daysPerYear * (years - 1)) : baseDaysY1;
+    const pmBasePartnerHours = pmBaseDays * hoursPerDay;
+    const pmHours = this.round1(pmBasePartnerHours * (pmPct / 100.0));
+    const supHours = this.round1(pmBasePartnerHours * (supPct / 100.0));
+    const managementCost = this.round2((pmHours + supHours) * interflonRate);
+
+    const analysisPrice = parseFloat(wh.analysis_unit_price ?? 220.0);
+    const analysesCost = this.round2(analysesPerYear * analysisPrice * years);
+    const softwareAnnual = parseFloat(wh.software_license_annual ?? 1950.0);
+    const softwareCost = this.round2(softwareAnnual * years);
+    const trainingCost = parseFloat(wh.training_budget ?? 880.0);
+    let totalServicesCost = this.round2(managementCost + analysesCost + softwareCost + trainingCost);
+
+    let grandContractTotal = this.round2(productsCost + doorsmerenTotal + hardwareCost + totalExecutionCost + totalServicesCost);
+    const totalMonths = years * 12;
+    const baseMonthlyFee = totalMonths > 0 ? this.round2(grandContractTotal / totalMonths) : 0.0;
+
+    // Indexation
+    const indexation = dossierObj.indexation = dossierObj.indexation || { active: false, percentage: 0.0, type: 'general', log: [] };
+    const logEntries = [...(indexation.log || [])].reverse();
+    let indexedFee = baseMonthlyFee;
+    for (const entry of logEntries) {
+      if (entry.active === false) continue;
+      const ePct = parseFloat(entry.percentage) || 0;
+      if (ePct === 0) continue;
+      const idxFactor = 1.0 + ePct / 100.0;
+      entry.old_monthly_fee = this.round2(indexedFee);
+      if ((entry.type || 'general') === 'general') {
+        indexedFee = this.round2(indexedFee * idxFactor);
+        grandContractTotal = this.round2(grandContractTotal * idxFactor);
+        productsCost = this.round2(productsCost * idxFactor);
+        partnerHoursCost = this.round2(partnerHoursCost * idxFactor);
+        totalExecutionCost = this.round2(totalExecutionCost * idxFactor);
+        totalServicesCost = this.round2(totalServicesCost * idxFactor);
+      }
+      entry.new_monthly_fee = this.round2(indexedFee);
+    }
+
+    // Surcharge
+    const surcharge = dossierObj.temporary_surcharge || {};
+    const surchActive = Boolean(surcharge.active);
+    const surchPct = surchActive ? (parseFloat(surcharge.percentage) || 5.0) : 0.0;
+    const surchName = surcharge.name || 'Grondstoffentoeslag Olie (Straat van Hormuz)';
+    const surchCats = surcharge.categories || ['Olien ', 'Food Olien', 'Vetten', 'Food Vetten'];
+    let surchargeTotal = 0.0, surchargeMonthly = 0.0;
+    if (surchActive && surchPct > 0) {
+      let applicableCost = aggProds.filter(p => surchCats.includes(p.category)).reduce((s, p) => s + (parseFloat(p.line_total) || 0), 0);
+      if (applicableCost === 0) applicableCost = productsCost;
+      surchargeTotal = this.round2(applicableCost * (surchPct / 100.0));
+      surchargeMonthly = totalMonths > 0 ? this.round2(surchargeTotal / totalMonths) : 0.0;
+    }
+
+    const finalMonthlyFee = this.round2(indexedFee + surchargeMonthly);
+    const proposalSummary = {
+      contract_years: years,
+      contract_months: totalMonths,
+      products_total: productsCost,
+      products_annual: this.round2(productsCost / years),
+      doorsmeren_total: doorsmerenTotal,
+      doorsmeren_hours: doorsmerenHours,
+      doorsmeren_days: Math.trunc(doorsmerenDays),
+      doorsmeren_partner_hours: doorsmerenPartnerHours,
+      doorsmeren_labor_cost: doorsmerenLaborCost,
+      doorsmeren_travel_cost: doorsmerenTravelCost,
+      doorsmeren_execution_cost: doorsmerenExecutionCost,
+      doorsmeren_breakdown: doorsmerenBreakdown,
+      hardware_total: hardwareCost,
+      hardware_annual: this.round2(hardwareCost / years),
+      work_days_year1: Math.trunc(daysY1),
+      work_days_per_year: Math.trunc(daysPerYear),
+      audit_one_off_days: Math.trunc(auditOneOffDays),
+      one_off_days: Math.trunc(oneOffDays),
+      total_work_days: Math.trunc(totalDays),
+      partner_hours: totalPartnerHours,
+      partner_hours_cost: partnerHoursCost,
+      travel_days: totalDays,
+      travel_total_cost: totalTravelCost,
+      total_execution_cost: totalExecutionCost,
+      pm_hours: pmHours,
+      sup_hours: supHours,
+      management_cost: managementCost,
+      analyses_cost: analysesCost,
+      analyses_per_year: Math.trunc(analysesPerYear),
+      software_cost: softwareCost,
+      training_cost: trainingCost,
+      total_services_cost: totalServicesCost,
+      grand_contract_total: grandContractTotal,
+      base_monthly_fee: indexedFee,
+      surcharge_monthly: surchargeMonthly,
+      surcharge_total: surchargeTotal,
+      total_monthly_fee: finalMonthlyFee,
+      monthly_fee: finalMonthlyFee,
+      surcharge_active: surchActive,
+      surcharge_name: surchName,
+      surcharge_percentage: surchPct,
+      indexation_active: Boolean(indexation.active),
+      indexation_percentage: parseFloat(indexation.percentage) || 0.0,
+      indexation_type: indexation.type || 'general'
+    };
+
+    fase2.proposal_summary = proposalSummary;
+    if (!dossierObj.tracking?.is_active) {
+      settings.fee_per_month = finalMonthlyFee;
+    }
+    return proposalSummary;
   }
 };
 
@@ -1408,6 +2572,50 @@ const app = createApp({
 
     // =========================================================================
 
+    const recalculateAndSaveCloudDossier = async (savePoints = false) => {
+      if (!dossier.value) return;
+      if (!globalPriceList.value?.items?.length) {
+        await fetchGlobalPriceList();
+      }
+      const settings = dossier.value.settings = dossier.value.settings || {};
+      const ilacCalc = dossier.value.ilac_calculation = dossier.value.ilac_calculation || {};
+      const pts = ilacCalc.points || [];
+      const plItems = (dossier.value.price_list?.items?.length ? dossier.value.price_list.items : globalPriceList.value?.items) || [];
+
+      if (pts.length > 0) {
+        const calcRes = ClientIlacEngine.calculateIlacRequirements(pts, {
+          contract_years: settings.duration_years || calcYears.value || 3,
+          pricelist_items: plItems,
+          manual_items: ilacCalc.manual_items || [],
+          gram_per_pompslag: settings.gram_per_pompslag ?? 1.5,
+          ml_per_second: settings.ml_per_second ?? 1.0,
+          packaging_overrides: dossier.value.packaging_overrides || {},
+          units_overrides: dossier.value.units_overrides || {},
+          tier_overrides: dossier.value.tier_overrides || {},
+          global_discount_pct: settings.global_discount_pct,
+          category_discounts: settings.category_discounts || {},
+          manual_product_overrides: dossier.value.manual_product_overrides || {}
+        });
+        ilacCalc.contract_years = calcRes.contract_years;
+        ilacCalc.summary = calcRes.summary;
+        ilacCalc.aggregated_products = calcRes.aggregated_products;
+        ilacCalc.long_interval_tasks = calcRes.long_interval_tasks;
+        ilacCalc.detected_tools = calcRes.detected_tools;
+      }
+
+      ClientIlacEngine.calculateFase2Proposal(dossier.value);
+      if (dossier.value.fase2?.work_hours) {
+        workHoursForm.value = { ...workHoursForm.value, ...dossier.value.fase2.work_hours };
+      }
+      await CloudDB.saveDossierFull(
+        selectedCustomer.value,
+        selectedDepartment.value,
+        selectedContract.value,
+        dossier.value,
+        savePoints
+      );
+    };
+
     const openContract = async (customer, department, contract_name) => {
       selectedCustomer.value = customer;
       selectedDepartment.value = department;
@@ -1434,6 +2642,16 @@ const app = createApp({
               console.warn("Could not load companion points:", e);
             }
             dossier.value = dJson;
+            const ptsLoaded = dJson.ilac_calculation?.points || [];
+            const sumLoaded = dJson.ilac_calculation?.summary || {};
+            const aggLoaded = dJson.ilac_calculation?.aggregated_products || [];
+            if (ptsLoaded.length > 0 && (sumLoaded.time_calc_mode !== 'line_total_v2' || (aggLoaded.length > 0 && !('single_pass_hours' in aggLoaded[0])))) {
+              try {
+                await recalculateAndSaveCloudDossier(false);
+              } catch (syncErr) {
+                console.warn("Auto-sync Cloud dossier warning:", syncErr);
+              }
+            }
             calcYears.value = dJson.settings?.duration_years || 3;
             activePhase.value = 'phase1';
             activeFase1Tab.value = 'aggregated';
@@ -1519,6 +2737,33 @@ const app = createApp({
 
       if (!file || !dossier.value) return;
 
+      if (isCloudMode) {
+        uploadingPriceList.value = true;
+        try {
+          const buf = await file.arrayBuffer();
+          const parsed = ClientIlacEngine.parsePriceListWorkbook(buf, file.name);
+          dossier.value.price_list = {
+            ...parsed,
+            uploaded_at: new Date().toISOString()
+          };
+          globalPriceList.value = dossier.value.price_list;
+          await CloudDB.setDoc('settings', 'global_pricelist', {
+            name: 'global_pricelist',
+            data_json: JSON.stringify(dossier.value.price_list),
+            updated_at: new Date().toISOString()
+          });
+          await recalculateAndSaveCloudDossier(false);
+          showToast(`Prijslijst (${parsed.total_items} artikelen) succesvol verwerkt!`);
+        } catch (err) {
+          console.error('Cloud pricelist parse error:', err);
+          alert('Fout bij verwerken prijslijst: ' + (err.message || err));
+        } finally {
+          uploadingPriceList.value = false;
+          event.target.value = '';
+        }
+        return;
+      }
+
       const formData = new FormData();
 
       formData.append('file', file);
@@ -1575,6 +2820,41 @@ const app = createApp({
 
       if (!file || !dossier.value) return;
 
+      if (isCloudMode) {
+        uploadingILAC.value = true;
+        try {
+          const settings = dossier.value.settings || {};
+          const buf = await file.arrayBuffer();
+          const parsed = ClientIlacEngine.parseIlacWorkbook(
+            buf,
+            file.name,
+            settings.gram_per_pompslag ?? 1.5,
+            settings.ml_per_second ?? 1.0
+          );
+          if (!parsed.points || parsed.points.length === 0) {
+            alert('Geen geldige smeerpunten gevonden in dit Excel-bestand. Controleer de kolomnamen.');
+            return;
+          }
+          dossier.value.ilac_calculation = {
+            ...(dossier.value.ilac_calculation || {}),
+            filename: parsed.filename,
+            uploaded_at: new Date().toISOString(),
+            task_categories: parsed.task_categories,
+            points: parsed.points
+          };
+          await recalculateAndSaveCloudDossier(true);
+          await fetchHierarchy();
+          showToast(`ILAC-audit succesvol geanalyseerd (${parsed.total_points} onderhoudsregels)!`);
+        } catch (err) {
+          console.error('Cloud ILAC upload error:', err);
+          alert('Fout bij analyseren ILAC bestand: ' + (err.message || err));
+        } finally {
+          uploadingILAC.value = false;
+          event.target.value = '';
+        }
+        return;
+      }
+
       const formData = new FormData();
 
       formData.append('file', file);
@@ -1625,6 +2905,34 @@ const app = createApp({
 
       clearingCalc.value = true;
 
+      if (isCloudMode) {
+        try {
+          dossier.value.ilac_calculation = {
+            points: [],
+            aggregated_products: [],
+            manual_items: [],
+            long_interval_tasks: [],
+            detected_tools: [],
+            summary: { total_points: 0, total_products_cost: 0 }
+          };
+          dossier.value.packaging_overrides = {};
+          dossier.value.units_overrides = {};
+          dossier.value.tier_overrides = {};
+          if (dossier.value.fase2) dossier.value.fase2.doorsmeren = [];
+          ClientIlacEngine.calculateFase2Proposal(dossier.value);
+          await CloudDB.saveDossierFull(selectedCustomer.value, selectedDepartment.value, selectedContract.value, dossier.value, true);
+          await fetchHierarchy();
+          showClearCalcModal.value = false;
+          showToast('Calculatie en audit succesvol leeggemaakt!');
+        } catch (e) {
+          console.error('Cloud clear calc error:', e);
+          alert('Fout bij leegmaken calculatie: ' + (e.message || e));
+        } finally {
+          clearingCalc.value = false;
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/ilac/clear`, {
@@ -1670,6 +2978,21 @@ const app = createApp({
       calcYears.value = years;
 
       savingCalc.value = true;
+
+      if (isCloudMode) {
+        try {
+          dossier.value.settings = dossier.value.settings || {};
+          dossier.value.settings.duration_years = years;
+          dossier.value.settings.total_months = years * 12;
+          await recalculateAndSaveCloudDossier(false);
+          showToast(`Calculatie realtime herberekend voor ${years} jaar!`);
+        } catch (err) {
+          console.error('Cloud changeContractYears error:', err);
+        } finally {
+          savingCalc.value = false;
+        }
+        return;
+      }
 
       try {
 
@@ -1729,6 +3052,20 @@ const app = createApp({
 
         toolName = prodOrName.tool || null;
 
+      }
+
+      if (isCloudMode) {
+        try {
+          const pOv = dossier.value.packaging_overrides = dossier.value.packaging_overrides || {};
+          const key = comboKey || (toolName ? `${prodName}___${toolName}` : prodName);
+          pOv[key] = articleNr;
+          await recalculateAndSaveCloudDossier(false);
+          showToast(`Verpakking voor ${prodName} bijgewerkt!`);
+        } catch (e) {
+          console.error('Cloud packaging override error:', e);
+          alert('Fout bij aanpassen verpakking: ' + (e.message || e));
+        }
+        return;
       }
 
       try {
@@ -1854,8 +3191,7 @@ const app = createApp({
         }
 
         try {
-          const docId = `${selectedCustomer.value}_${selectedDepartment.value}_${selectedContract.value}`.replace(/\//g, '_');
-          await CloudDB.saveDocument('dossiers', docId, dossier.value);
+          await recalculateAndSaveCloudDossier(false);
         } catch (e) {
           console.warn("Could not save to CloudDB", e);
         }
@@ -2011,7 +3347,7 @@ const app = createApp({
 
     const updateProductUnits = async (prod, unitsVal) => {
 
-      if (!currentContract.value || !prod) return;
+      if (!selectedContract.value || !prod) return;
 
       const val = parseInt(unitsVal);
 
@@ -2023,11 +3359,27 @@ const app = createApp({
 
       }
 
+      if (isCloudMode) {
+        try {
+          updatingUnits.value = true;
+          const uOv = dossier.value.units_overrides = dossier.value.units_overrides || {};
+          const key = prod.combo_key || prod.product_name;
+          uOv[key] = val;
+          await recalculateAndSaveCloudDossier(false);
+          showToast(`Aantal units aangepast naar ${val}`);
+        } catch (e) {
+          showToast('Fout bij aanpassen units');
+        } finally {
+          updatingUnits.value = false;
+        }
+        return;
+      }
+
       try {
 
         updatingUnits.value = true;
 
-        const res = await fetch(`/api/contract/${currentKlant.value}/${currentAfdeling.value}/${currentContract.value}/product/units_override`, {
+        const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/product/units_override`, {
 
           method: 'POST',
 
@@ -2101,13 +3453,28 @@ const app = createApp({
 
     const resetProductUnits = async (prod) => {
 
-      if (!currentContract.value || !prod) return;
+      if (!selectedContract.value || !prod) return;
+
+      if (isCloudMode) {
+        try {
+          updatingUnits.value = true;
+          if (dossier.value.units_overrides) {
+            delete dossier.value.units_overrides[prod.combo_key];
+            delete dossier.value.units_overrides[prod.product_name];
+          }
+          await recalculateAndSaveCloudDossier(false);
+          showToast('Automatisch berekende hoeveelheid hersteld');
+        } finally {
+          updatingUnits.value = false;
+        }
+        return;
+      }
 
       try {
 
         updatingUnits.value = true;
 
-        const res = await fetch(`/api/contract/${currentKlant.value}/${currentAfdeling.value}/${currentContract.value}/product/units_override`, {
+        const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/product/units_override`, {
 
           method: 'POST',
 
@@ -2157,11 +3524,23 @@ const app = createApp({
 
     const applyManualTier = async (item, minQty) => {
 
-      if (!currentContract.value || !item) return;
+      if (!selectedContract.value || !item) return;
+
+      if (isCloudMode) {
+        const tOv = dossier.value.tier_overrides = dossier.value.tier_overrides || {};
+        tOv[item.combo_key || item.product_name] = minQty;
+        await recalculateAndSaveCloudDossier(false);
+        if (selectedStaffelItem.value) {
+          selectedStaffelItem.value.active_tier_min = minQty;
+          selectedStaffelItem.value.is_manual_tier = true;
+        }
+        showToast(`Staffeltrap ${minQty}+ succesvol toegepast`);
+        return;
+      }
 
       try {
 
-        const res = await fetch(`/api/contract/${currentKlant.value}/${currentAfdeling.value}/${currentContract.value}/product/tier_override`, {
+        const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/product/tier_override`, {
 
           method: 'POST',
 
@@ -2213,11 +3592,24 @@ const app = createApp({
 
     const resetManualTier = async (item) => {
 
-      if (!currentContract.value || !item) return;
+      if (!selectedContract.value || !item) return;
+
+      if (isCloudMode) {
+        if (dossier.value.tier_overrides) {
+          delete dossier.value.tier_overrides[item.combo_key];
+          delete dossier.value.tier_overrides[item.product_name];
+        }
+        await recalculateAndSaveCloudDossier(false);
+        if (selectedStaffelItem.value) {
+          selectedStaffelItem.value.is_manual_tier = false;
+        }
+        showToast('Automatische staffel hersteld');
+        return;
+      }
 
       try {
 
-        const res = await fetch(`/api/contract/${currentKlant.value}/${currentAfdeling.value}/${currentContract.value}/product/tier_override`, {
+        const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/product/tier_override`, {
 
           method: 'POST',
 
@@ -2517,13 +3909,13 @@ const app = createApp({
       savingCalcSettings.value = true;
       if (isCloudMode) {
         try {
-          const docId = `${selectedCustomer.value}__${selectedDepartment.value}__${selectedContract.value}`.replace(/[\/\s]/g, '_');
           dossier.value.settings = { ...dossier.value.settings, ...calcSettingsForm.value };
+          if (calcSettingsForm.value.work_hours) {
+            dossier.value.fase2 = dossier.value.fase2 || {};
+            dossier.value.fase2.work_hours = { ...(dossier.value.fase2.work_hours || {}), ...calcSettingsForm.value.work_hours };
+          }
           calcYears.value = dossier.value.settings?.duration_years || 3;
-          await CloudDB.updateDoc('dossiers', docId, {
-            duration_years: calcYears.value,
-            dossier_json: JSON.stringify(dossier.value)
-          });
+          await recalculateAndSaveCloudDossier(false);
           showCalcSettingsModal.value = false;
           showToast('Calculatie- en tariefparameters succesvol bijgewerkt!', 'success');
         } catch (e) {
@@ -2564,12 +3956,9 @@ const app = createApp({
       savingWorkHours.value = true;
       if (isCloudMode) {
         try {
-          const docId = `${selectedCustomer.value}__${selectedDepartment.value}__${selectedContract.value}`.replace(/[\/\s]/g, '_');
           dossier.value.fase2 = dossier.value.fase2 || {};
-          dossier.value.fase2.work_hours = { ...workHoursForm.value };
-          await CloudDB.updateDoc('dossiers', docId, {
-            dossier_json: JSON.stringify(dossier.value)
-          });
+          dossier.value.fase2.work_hours = { ...(dossier.value.fase2.work_hours || {}), ...workHoursForm.value };
+          await recalculateAndSaveCloudDossier(false);
           showToast('Werkuren en contractvoorstel succesvol opgeslagen!', 'success');
         } catch (e) {
           console.error("Cloud save work hours error:", e);
@@ -2762,6 +4151,21 @@ const app = createApp({
     const saveMaterialGroupsToBackend = async () => {
 
       if (!dossier.value) return;
+
+      if (isCloudMode) {
+        try {
+          dossier.value.fase2 = dossier.value.fase2 || {};
+          dossier.value.fase2.material_groups = materialGroups.value;
+          const allManual = [];
+          (materialGroups.value || []).forEach(g => allManual.push(...(g.items || [])));
+          dossier.value.fase2.manual_items = allManual;
+          if (dossier.value.ilac_calculation) dossier.value.ilac_calculation.manual_items = allManual;
+          await recalculateAndSaveCloudDossier(false);
+        } catch (e) {
+          console.error('Cloud saveMaterialGroups error:', e);
+        }
+        return;
+      }
 
       try {
 
@@ -4400,64 +5804,8 @@ const app = createApp({
       if (!dossier.value) return;
       const list = dossier.value.fase2?.doorsmeren || [];
       if (isCloudMode) {
-        // Client-side herberekening voor standalone / GitHub Pages modus
-        const activeItems = doorsmerenItems.value.filter(it => it.enabled);
-        const dsTotal = Math.round(activeItems.reduce((s, it) => s + (it.line_total || 0), 0) * 100) / 100;
-        const dsHours = Math.round(activeItems.reduce((s, it) => s + (it.hours || 0), 0) * 100) / 100;
-        const wh = dossier.value.fase2.work_hours = dossier.value.fase2.work_hours || {};
-        const ps = dossier.value.fase2.proposal_summary = dossier.value.fase2.proposal_summary || {};
-        const hoursPerDay = parseFloat(wh.hours_per_day) || 8.0;
-        const dsDays = dsHours > 0 ? Math.ceil(dsHours / hoursPerDay) : 0;
-        const sumIlac = dossier.value.ilac_calculation?.summary || {};
-        const daysPerYr = parseFloat(sumIlac.auto_days_per_year) || parseFloat(wh.work_days_per_year) || 65;
-        const auditOneOffDays = parseInt(sumIlac.auto_one_off_days ?? wh.audit_one_off_days ?? 0) || 0;
-        const baseDaysY1 = daysPerYr + auditOneOffDays;
-        const daysY1 = baseDaysY1 + dsDays;
-        const years = parseInt(dossier.value.settings?.duration_years) || 3;
-        const totalMonths = years * 12;
-        const totalDays = daysY1 + daysPerYr * Math.max(0, years - 1);
-        const partnerRate = Math.round((parseFloat(wh.hourly_rate_partner) || 63.0) * (1 + (parseFloat(wh.partner_surcharge_pct) || 15.0) / 100.0) * 100) / 100;
-        const travelDay = parseFloat(wh.travel_cost_per_day) || Math.round(((parseFloat(wh.travel_km_per_day) || 76) * (parseFloat(wh.travel_rate_per_km) || 1.75)) * (1 + (parseFloat(wh.partner_surcharge_pct) || 15.0) / 100.0) * 100) / 100;
-        const partnerHours = totalDays * hoursPerDay;
-        const partnerHoursCost = Math.round(partnerHours * partnerRate * 100) / 100;
-        const travelTotal = Math.round(totalDays * travelDay * 100) / 100;
-        const execTotal = Math.round((partnerHoursCost + travelTotal) * 100) / 100;
-        const dsExecCost = Math.round(dsDays * (hoursPerDay * partnerRate + travelDay) * 100) / 100;
-
-        wh.work_days_year1 = daysY1;
-        wh.work_days_per_year = daysPerYr;
-        wh.audit_one_off_days = auditOneOffDays;
-        wh.doorsmeren_hours = dsHours;
-        wh.doorsmeren_days = dsDays;
-        wh.one_off_days = auditOneOffDays + dsDays;
-        workHoursForm.value = { ...workHoursForm.value, ...wh };
-
-        ps.doorsmeren_total = dsTotal;
-        ps.doorsmeren_hours = dsHours;
-        ps.doorsmeren_days = dsDays;
-        ps.doorsmeren_partner_hours = dsDays * hoursPerDay;
-        ps.doorsmeren_execution_cost = dsExecCost;
-        ps.doorsmeren_breakdown = activeItems.map(it => ({ ...it }));
-        ps.work_days_year1 = daysY1;
-        ps.work_days_per_year = daysPerYr;
-        ps.audit_one_off_days = auditOneOffDays;
-        ps.one_off_days = auditOneOffDays + dsDays;
-        ps.total_work_days = totalDays;
-        ps.partner_hours = partnerHours;
-        ps.partner_hours_cost = partnerHoursCost;
-        ps.travel_days = totalDays;
-        ps.travel_total_cost = travelTotal;
-        ps.total_execution_cost = execTotal;
-        ps.grand_contract_total = Math.round(((ps.products_total || 0) + dsTotal + (ps.hardware_total || 0) + execTotal + (ps.total_services_cost || 0)) * 100) / 100;
-        ps.base_monthly_fee = totalMonths > 0 ? Math.round((ps.grand_contract_total / totalMonths) * 100) / 100 : 0;
-        ps.total_monthly_fee = Math.round((ps.base_monthly_fee + (ps.surcharge_monthly || 0)) * 100) / 100;
-        ps.monthly_fee = ps.total_monthly_fee;
-
         try {
-          const docId = `${selectedCustomer.value}__${selectedDepartment.value}__${selectedContract.value}`.replace(/[\/\s]/g, '_');
-          await CloudDB.updateDoc('dossiers', docId, {
-            dossier_json: JSON.stringify(dossier.value)
-          });
+          await recalculateAndSaveCloudDossier(false);
         } catch (e) {
           console.error('Cloud opslaan doorsmeren fout:', e);
         }
@@ -4622,6 +5970,16 @@ const app = createApp({
 
       if (!dossier.value) return;
 
+      if (isCloudMode) {
+        try {
+          await CloudDB.saveDossierFull(selectedCustomer.value, selectedDepartment.value, selectedContract.value, dossier.value, false);
+          showToast('Voorstelinstellingen opgeslagen!');
+        } catch (e) {
+          console.error('Cloud saveProposalConfig error:', e);
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch('/api/dossier/proposal/save', {
@@ -4779,6 +6137,32 @@ const app = createApp({
       const file = event.target.files && event.target.files[0];
 
       if (!file) return;
+
+      if (isCloudMode) {
+        try {
+          uploadingGlobalPriceList.value = true;
+          const buf = await file.arrayBuffer();
+          const parsed = ClientIlacEngine.parsePriceListWorkbook(buf, file.name);
+          parsed.uploaded_at = new Date().toISOString();
+          globalPriceList.value = parsed;
+          await CloudDB.setDoc('settings', 'global_pricelist', {
+            name: 'global_pricelist',
+            data_json: JSON.stringify(parsed),
+            updated_at: parsed.uploaded_at
+          });
+          showToast(`Globale prijslijst (${parsed.total_items} artikelen) geactiveerd!`);
+          if (dossier.value) {
+            await recalculateAndSaveCloudDossier(false);
+          }
+        } catch (e) {
+          console.error('Cloud global pricelist upload error:', e);
+          alert('Fout bij verwerken globale prijslijst: ' + (e.message || e));
+        } finally {
+          uploadingGlobalPriceList.value = false;
+          event.target.value = '';
+        }
+        return;
+      }
 
       const formData = new FormData();
 
