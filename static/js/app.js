@@ -1649,6 +1649,11 @@ const app = createApp({
 
     const fetchArchive = async () => {
 
+      if (isCloudMode) {
+        archiveData.value = { customers: [], departments: [], contracts: [] };
+        return;
+      }
+
       try {
 
         const res = await fetch('/api/archive');
@@ -1995,6 +2000,15 @@ const app = createApp({
 
       if (!newCustomerName.value.trim()) return;
 
+      if (isCloudMode) {
+        const cust = newCustomerName.value.trim();
+        if (!hierarchy.value[cust]) hierarchy.value[cust] = {};
+        customerMeta.value[cust] = { customer: cust, has_logo: false, logo_url: null, initials: cust.substring(0, 2).toUpperCase() };
+        showCreateCustomerModal.value = false;
+        showToast(`Klant '${cust}' toegevoegd (maak nu een afdeling en contract aan om op te slaan).`);
+        return;
+      }
+
       try {
 
         const res = await fetch('/api/customer/create', {
@@ -2050,6 +2064,16 @@ const app = createApp({
     const submitCreateDept = async () => {
 
       if (!newDeptCustomer.value || !newDeptName.value.trim()) return;
+
+      if (isCloudMode) {
+        const cust = newDeptCustomer.value;
+        const dept = newDeptName.value.trim();
+        if (!hierarchy.value[cust]) hierarchy.value[cust] = {};
+        if (!hierarchy.value[cust][dept]) hierarchy.value[cust][dept] = [];
+        showCreateDeptModal.value = false;
+        showToast(`Afdeling '${dept}' aangemaakt onder ${cust}!`);
+        return;
+      }
 
       try {
 
@@ -4677,6 +4701,19 @@ const app = createApp({
 
     const saveAllStandardPackages = async () => {
 
+      if (isCloudMode) {
+        try {
+          await CloudDB.setDoc('settings', 'standard_packages', {
+            name: 'standard_packages',
+            data_json: JSON.stringify(standardPackages.value),
+            updated_at: new Date().toISOString()
+          });
+        } catch (e) {
+          console.error('Cloud saveAllStandardPackages error:', e);
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch('/api/settings/standard-packages', {
@@ -4757,6 +4794,44 @@ const app = createApp({
 
       if (!dossier.value || !selectedPackageId.value) return;
 
+      if (isCloudMode) {
+        try {
+          applyingPackage.value = true;
+          const pkg = standardPackages.value.find(p => p.id === selectedPackageId.value);
+          if (!pkg) { alert('Pakket niet gevonden'); return; }
+          const newItems = (pkg.items || []).map((it, idx) => ({
+            id: `pkg_${Date.now()}_${idx}`,
+            category: it.category || 'Hardware & Tools',
+            article_nr: it.article_nr || '-',
+            description: it.name || it.description || 'Artikel',
+            item_type: 'Eenmalig',
+            qty: parseFloat(it.qty) || 1,
+            unit: it.unit || 'Stuks',
+            unit_price: parseFloat(it.unit_price) || 0,
+            discount_pct: 0.0,
+            net_price: parseFloat(it.unit_price) || 0
+          }));
+          if (!Array.isArray(materialGroups.value) || materialGroups.value.length === 0) {
+            materialGroups.value = [{ id: 'grp_' + Date.now(), title: 'Hardware, Tools & Extra Materialen', items: [] }];
+          }
+          if (packageInsertMode.value === 'new_card') {
+            materialGroups.value.push({ id: 'grp_' + Date.now(), title: pkg.name, items: newItems });
+          } else {
+            const grp = materialGroups.value.find(g => (g.title || g.name) === packageTargetGroup.value) || materialGroups.value[0];
+            grp.items = [...(grp.items || []), ...newItems];
+          }
+          await saveMaterialGroupsToBackend();
+          showApplyPackageModal.value = false;
+          showToast(`Starterspakket '${pkg.name}' toegevoegd aan contract!`);
+        } catch (e) {
+          console.error('Cloud submitApplyPackage error:', e);
+          alert('Fout bij toepassen pakket: ' + (e.message || e));
+        } finally {
+          applyingPackage.value = false;
+        }
+        return;
+      }
+
       try {
 
         applyingPackage.value = true;
@@ -4832,6 +4907,43 @@ const app = createApp({
       const targetCard = targetCardName || toolTargetCardMap.value[toolItem.tool_name] || materialGroups.value[0]?.name || 'Hardware, Tools & Extra Materialen';
 
       const artNr = toolItem.selected_article_nr || toolItem.suggested_items?.[0]?.article_nr || '';
+
+      if (isCloudMode) {
+        try {
+          addingTool.value[toolItem.tool_name] = true;
+          const sug = (toolItem.suggested_items || []).find(s => s.article_nr === artNr) || toolItem.suggested_items?.[0] || {};
+          if (!Array.isArray(materialGroups.value) || materialGroups.value.length === 0) {
+            materialGroups.value = [{ id: 'grp_' + Date.now(), title: targetCard, items: [] }];
+          }
+          let grp = materialGroups.value.find(g => (g.title || g.name) === targetCard);
+          if (!grp) {
+            grp = { id: 'grp_' + Date.now(), title: targetCard, items: [] };
+            materialGroups.value.push(grp);
+          }
+          grp.items = grp.items || [];
+          grp.items.push({
+            id: 'tool_' + Date.now(),
+            category: sug.category || 'Hardware & Tools',
+            article_nr: sug.article_nr || artNr || '-',
+            description: sug.description || toolItem.tool_name,
+            item_type: 'Eenmalig',
+            qty: toolItem.recommended_qty || 1,
+            unit: sug.packaging || 'Stuks',
+            unit_price: parseFloat(sug.unit_price) || 0,
+            discount_pct: 0.0,
+            net_price: parseFloat(sug.unit_price) || 0
+          });
+          await saveMaterialGroupsToBackend();
+          toolItem.status = 'added';
+          showToast(`Artikel voor '${toolItem.tool_name}' toegevoegd aan '${targetCard}'!`);
+        } catch (e) {
+          console.error('Cloud addTool error:', e);
+          alert('Fout bij toevoegen tool: ' + (e.message || e));
+        } finally {
+          addingTool.value[toolItem.tool_name] = false;
+        }
+        return;
+      }
 
       try {
 
@@ -5145,6 +5257,34 @@ const app = createApp({
 
       if (!dossier.value) return;
 
+      if (isCloudMode) {
+        try {
+          const idx = dossier.value.indexation = dossier.value.indexation || { active: false, percentage: 0.0, type: 'general', log: [] };
+          idx.active = Boolean(indexationForm.value.active);
+          idx.percentage = Number(indexationForm.value.percentage) || 0.0;
+          idx.type = indexationForm.value.type || 'general';
+          if (idx.active && idx.percentage !== 0) {
+            idx.log = idx.log || [];
+            idx.log.unshift({
+              id: 'idx_' + Date.now(),
+              timestamp: new Date().toLocaleString('nl-NL'),
+              effective_date: indexationForm.value.effective_date || new Date().toISOString().slice(0, 10),
+              percentage: idx.percentage,
+              type: idx.type,
+              categories: indexationForm.value.categories || [],
+              note: indexationForm.value.note || 'Indexatie',
+              active: true
+            });
+          }
+          await recalculateAndSaveCloudDossier(false);
+          initContractSettingsForms();
+          showToast('Indexatie succesvol doorgerekend op laatste fee en gelogd!');
+        } catch (e) {
+          alert('Fout bij opslaan indexatie: ' + (e.message || e));
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/indexation`, {
@@ -5184,6 +5324,16 @@ const app = createApp({
     const deleteIndexationEntry = async (entryId) => {
 
       if (!confirm("Weet u zeker dat u deze indexatiemutatie wilt verwijderen? De fee wordt automatisch herberekend uit de overgebleven mutaties.")) return;
+
+      if (isCloudMode) {
+        if (dossier.value?.indexation?.log) {
+          dossier.value.indexation.log = dossier.value.indexation.log.filter(e => e.id !== entryId);
+          await recalculateAndSaveCloudDossier(false);
+          initContractSettingsForms();
+          showToast('Indexering verwijderd en fee succesvol herberekend!');
+        }
+        return;
+      }
 
       try {
 
@@ -5226,6 +5376,13 @@ const app = createApp({
     const submitSurchargeUpdate = async () => {
 
       if (!dossier.value) return;
+
+      if (isCloudMode) {
+        dossier.value.temporary_surcharge = { ...surchargeForm.value };
+        await recalculateAndSaveCloudDossier(false);
+        showToast('Tijdelijke grondstoffentoeslag bijgewerkt!');
+        return;
+      }
 
       try {
 
@@ -5315,6 +5472,46 @@ const app = createApp({
 
       savingVersion.value = true;
 
+      if (isCloudMode) {
+        try {
+          if (!Array.isArray(dossier.value.versions)) dossier.value.versions = [];
+          let vTag = (versionForm.value.tag || '').trim();
+          if (!vTag) {
+            const cnt = dossier.value.versions.length;
+            vTag = cnt > 0 ? `v1.${cnt}` : 'v1.0';
+          }
+          const nowIso = new Date().toISOString().slice(0, 16).replace('T', ' ');
+          const snapshot = {
+            version_tag: vTag,
+            created_at: nowIso,
+            note: (versionForm.value.note || '').trim(),
+            settings: JSON.parse(JSON.stringify(dossier.value.settings || {})),
+            summary: JSON.parse(JSON.stringify(dossier.value.ilac_calculation?.summary || {})),
+            fase2_work_hours: JSON.parse(JSON.stringify(dossier.value.fase2?.work_hours || {})),
+            fase2_proposal_summary: JSON.parse(JSON.stringify(dossier.value.fase2?.proposal_summary || {})),
+            material_groups: JSON.parse(JSON.stringify(dossier.value.fase2?.material_groups || [])),
+            doorsmeren: JSON.parse(JSON.stringify(dossier.value.fase2?.doorsmeren || [])),
+            proposal: JSON.parse(JSON.stringify(dossier.value.proposal || {}))
+          };
+          const exIdx = dossier.value.versions.findIndex(v => v.version_tag === vTag);
+          if (exIdx >= 0) dossier.value.versions[exIdx] = snapshot;
+          else dossier.value.versions.push(snapshot);
+          dossier.value.active_version_id = vTag;
+          dossier.value.prices_frozen = true;
+
+          await CloudDB.saveDossierFull(selectedCustomer.value, selectedDepartment.value, selectedContract.value, dossier.value, false);
+          showToast(`Versie ${vTag} succesvol vastgelegd!`);
+          showVersionModal.value = false;
+          activePhase.value = 'phase3';
+        } catch (e) {
+          console.error('Cloud save version error:', e);
+          alert('Fout bij opslaan versie: ' + (e.message || e));
+        } finally {
+          savingVersion.value = false;
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch('/api/dossier/version/save', {
@@ -5378,6 +5575,34 @@ const app = createApp({
     const restoreVersionToActive = async (versionTag) => {
 
       if (!confirm(`Weet u zeker dat u versie '${versionTag}' wilt herstellen als actieve werkversie? Huidige niet-opgeslagen wijzigingen in Fase 2 worden overschreven.`)) return;
+
+      if (isCloudMode) {
+        try {
+          const target = (dossier.value?.versions || []).find(v => v.version_tag === versionTag);
+          if (!target) { alert(`Versie ${versionTag} niet gevonden`); return; }
+          if (target.settings) dossier.value.settings = JSON.parse(JSON.stringify(target.settings));
+          dossier.value.fase2 = dossier.value.fase2 || {};
+          if (target.fase2_work_hours) dossier.value.fase2.work_hours = JSON.parse(JSON.stringify(target.fase2_work_hours));
+          if (target.fase2_proposal_summary) dossier.value.fase2.proposal_summary = JSON.parse(JSON.stringify(target.fase2_proposal_summary));
+          if (target.doorsmeren) dossier.value.fase2.doorsmeren = JSON.parse(JSON.stringify(target.doorsmeren));
+          if (target.material_groups) {
+            dossier.value.fase2.material_groups = JSON.parse(JSON.stringify(target.material_groups));
+            const allM = [];
+            target.material_groups.forEach(g => allM.push(...(g.items || [])));
+            dossier.value.fase2.manual_items = allM;
+            if (dossier.value.ilac_calculation) dossier.value.ilac_calculation.manual_items = allM;
+          }
+          if (target.proposal) dossier.value.proposal = JSON.parse(JSON.stringify(target.proposal));
+          dossier.value.active_version_id = versionTag;
+          await recalculateAndSaveCloudDossier(false);
+          selectedProposalVersion.value = 'current';
+          showToast(`Versie ${versionTag} succesvol hersteld!`);
+        } catch (e) {
+          console.error('Cloud restore version error:', e);
+          alert('Fout bij herstellen versie: ' + (e.message || e));
+        }
+        return;
+      }
 
       try {
 
@@ -6034,6 +6259,27 @@ const app = createApp({
 
       }
 
+      if (isCloudMode) {
+        const newArt = {
+          ...customArticleForm.value,
+          tiers: [{ min_qty: 1, unit_price: parseFloat(customArticleForm.value.unit_price) || 0 }],
+          is_custom: true
+        };
+        if (globalPriceList.value?.items) {
+          globalPriceList.value.items.unshift(newArt);
+          globalPriceList.value.total_items = globalPriceList.value.items.length;
+          await CloudDB.setDoc('settings', 'global_pricelist', {
+            name: 'global_pricelist',
+            data_json: JSON.stringify(globalPriceList.value),
+            updated_at: new Date().toISOString()
+          });
+        }
+        await recalculateAndSaveCloudDossier(false);
+        showAddCustomArticleModal.value = false;
+        showToast(`Maatwerkartikel ${customArticleForm.value.article_nr} toegevoegd aan prijslijst!`);
+        return;
+      }
+
       try {
 
         const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/pricelist/add_custom`, {
@@ -6632,6 +6878,20 @@ const app = createApp({
 
           suiteSettings.value.indexation.log.unshift(logEntry);
 
+        }
+
+        if (isCloudMode) {
+          await CloudDB.setDoc('settings', 'suite_settings', {
+            name: 'suite_settings',
+            data_json: JSON.stringify(suiteSettings.value),
+            updated_at: new Date().toISOString()
+          });
+          showToast('Suite-instellingen opgeslagen en gesynchroniseerd!');
+          showSuiteSettingsModal.value = false;
+          if (dossier.value) {
+            await recalculateAndSaveCloudDossier(false);
+          }
+          return;
         }
 
         const res = await fetch('/api/settings/suite', {
