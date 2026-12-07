@@ -157,7 +157,7 @@
   <!-- ========================================================================= -->
   <!-- TOP APP HEADER -->
   <!-- ========================================================================= -->
-  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs" :class="printMode === 'calculation' ? 'print:hidden' : ''">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
       <div @click="backToPortal" class="flex items-center gap-3 cursor-pointer hover:opacity-90 transition group" title="Terug naar portaal overzicht">
         <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center text-white font-extrabold shadow-sm group-hover:scale-105 transition-transform">
@@ -210,7 +210,7 @@
   <!-- ========================================================================= -->
   <!-- MAIN CONTAINER -->
   <!-- ========================================================================= -->
-  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6" :class="printMode === 'calculation' ? 'print:hidden' : ''">
 
     <!-- ======================================================================= -->
     <!-- VIEW 1: CLIENTS & CONTRACTS PORTAL                                      -->
@@ -746,6 +746,17 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
             </svg>
             <span>⚙️ Tarieven &amp; Instellingen</span>
+          </button>
+
+          <!-- Afdrukversie Calculatie (Interne Cijfercontrole) -->
+          <button 
+            type="button"
+            @click="openCalcPrintModal" 
+            title="Afdrukversie van de calculatie voor interne cijfercontrole (los van klantvoorstel)"
+            class="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-900 font-bold text-xs shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <svg class="w-4 h-4 text-amber-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+            <span>Cijfercontrole PDF</span>
           </button>
 
           <!-- Calculatie Leegmaken Button -->
@@ -1765,8 +1776,14 @@
             </button>
           </div>
 
-          <!-- Actieknoppen: Opslaan & Afdrukken -->
-          <div class="flex items-center gap-2">
+          <!-- Actieknoppen: Template, Opslaan & Afdrukken -->
+          <div class="flex flex-wrap items-center gap-2">
+            <button @click="applyGlobalTemplateToProposal" title="Algemene template-teksten overnemen vanuit Suite Instellingen (cijfers blijven intact)" class="px-3 py-2 rounded-xl bg-sky-50 border border-sky-200 hover:bg-sky-100 text-sky-800 font-semibold text-xs transition cursor-pointer">
+              📥 Standaard Template Overnemen
+            </button>
+            <button @click="saveProposalTextsAsGlobalTemplate" title="Huidige algemene teksten opslaan als standaard voor nieuwe contracten" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold text-xs transition cursor-pointer">
+              💾 Als Standaard Template
+            </button>
             <button @click="saveProposalConfig" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs shadow-2xs transition flex items-center gap-1.5 cursor-pointer">
               <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/></svg>
               <span>Wijzigingen Opslaan</span>
@@ -2098,10 +2115,31 @@
 
               <!-- Scope & Fig. 1 Scope Tabel -->
               <div class="space-y-3 border-t border-slate-100 pt-4">
-                <h4 class="text-sm font-bold text-slate-900">Scope</h4>
-                <p class="text-xs text-slate-600">
-                  De totale scope bij <strong>{{ dossier.customer }}</strong> van afdeling <strong>{{ dossier.department }}</strong> voor dit optimalisatieproject bevat <strong>{{ calculationSummary.total_points || 0 }} unieke (smeer)punten/acties</strong>. (Zie Fig. 1) Alle analyses en berekeningen in dit document zijn gebaseerd op onderstaande scope.
-                </p>
+              <div class="space-y-2 relative group  p-3 rounded-2xl transition" :class="isSectionExcluded('scope_toelichting') ? 'print:hidden bg-slate-50 border-2 border-dashed border-slate-300 opacity-60' : ''">
+                <div v-if="isSectionExcluded('scope_toelichting')" class="print:hidden flex items-center justify-between text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mb-2">
+                  <span class="flex items-center gap-1 font-semibold">
+                    <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                    Deze sectie is uitgesloten van de uiteindelijke PDF
+                  </span>
+                  <button @click="toggleSectionExclusion('scope_toelichting')" class="text-sky-600 hover:text-sky-800 font-bold underline cursor-pointer text-[11px]">
+                    ↩️ Herstel in PDF
+                  </button>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <h4 class="text-sm font-bold text-slate-900">Scope</h4>
+                  </div>
+                  <div class="flex items-center gap-2 print:hidden">
+                    <button @click="toggleSectionExclusion('scope_toelichting')" class="text-slate-400 hover:text-rose-600 text-[11px] font-semibold cursor-pointer">
+                      {{ isSectionExcluded('scope_toelichting') ? 'Herstel' : 'Uitsluiten uit PDF' }}
+                    </button>
+                    <button @click="openEditSectionModal('scope_toelichting', 'Scope Toelichting', false)" class="text-sky-600 hover:text-sky-800 text-xs font-semibold cursor-pointer">
+                      ✏️ Bewerk
+                    </button>
+                  </div>
+                </div>
+                <div class="text-xs text-slate-600 leading-relaxed" v-html="renderSectionContent(proposalData.custom_texts?.scope_toelichting)"></div>
+              </div>
 
                 <!-- Fig. 1: Scope Tabel -->
                 <div class="overflow-x-auto rounded-xl border border-red-600 mt-2">
@@ -2148,16 +2186,31 @@
                 <span class="text-xs text-slate-400 font-mono">Pagina 3</span>
               </div>
 
-              <!-- Projectaanpak 4 pijlers -->
-              <div class="space-y-3">
-                <h4 class="text-sm font-bold text-slate-900">Projectaanpak</h4>
-                <p class="text-xs text-slate-600">Om ervoor te zorgen dat de gedefinieerde doelstellingen worden bereikt, stelt Interflon een gestructureerde aanpak voor:</p>
-                <ol class="list-decimal pl-5 text-xs text-slate-700 space-y-1.5 leading-relaxed font-medium">
-                  <li><strong>Documenteren &amp; beheren</strong> van smeerpunten, benodigde smeermiddelen en smeerfrequentie in de Interflon Lubrication management software ILAC Pro;</li>
-                  <li><strong>Uitvoer van smeerwerkzaamheden</strong> door een Interflon gecertificeerde partner;</li>
-                  <li><strong>Levering van gecertificeerde smeermiddelen</strong> met unieke MicPol®-technologie voor de beste wrijvingsvermindering op basis van een vast bedrag per maand;</li>
-                  <li><strong>Kwaliteits- en optimalisatie-inspectie</strong> op smeertechnisch onderhoud door een Interflon Lubrication Consultant.</li>
-                </ol>
+              <!-- Projectaanpak 4 pijlers (Template Sectie) -->
+              <div class="space-y-2 relative group  p-3 rounded-2xl transition" :class="isSectionExcluded('projectaanpak') ? 'print:hidden bg-slate-50 border-2 border-dashed border-slate-300 opacity-60' : ''">
+                <div v-if="isSectionExcluded('projectaanpak')" class="print:hidden flex items-center justify-between text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mb-2">
+                  <span class="flex items-center gap-1 font-semibold">
+                    <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                    Deze sectie is uitgesloten van de uiteindelijke PDF
+                  </span>
+                  <button @click="toggleSectionExclusion('projectaanpak')" class="text-sky-600 hover:text-sky-800 font-bold underline cursor-pointer text-[11px]">
+                    ↩️ Herstel in PDF
+                  </button>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <h4 class="text-sm font-bold text-slate-900">Projectaanpak</h4>
+                  </div>
+                  <div class="flex items-center gap-2 print:hidden">
+                    <button @click="toggleSectionExclusion('projectaanpak')" class="text-slate-400 hover:text-rose-600 text-[11px] font-semibold cursor-pointer">
+                      {{ isSectionExcluded('projectaanpak') ? 'Herstel' : 'Uitsluiten uit PDF' }}
+                    </button>
+                    <button @click="openEditSectionModal('projectaanpak', 'Projectaanpak & 4 Pijlers', false)" class="text-sky-600 hover:text-sky-800 text-xs font-semibold cursor-pointer">
+                      ✏️ Bewerk
+                    </button>
+                  </div>
+                </div>
+                <div class="text-xs text-slate-600 leading-relaxed" v-html="renderSectionContent(proposalData.custom_texts?.projectaanpak)"></div>
               </div>
 
               <!-- Waardepropositie Tekst (Contractspecifiek) -->
@@ -2286,10 +2339,31 @@
               </div>
 
               <div class="space-y-2">
-                <h4 class="text-sm font-bold text-slate-900">Smeeronderhoud in beheer van Interflon</h4>
-                <p class="text-xs text-slate-600 leading-relaxed">
-                  Op verzoek van <strong>{{ dossier.customer }}</strong> is dit voorstel gebaseerd op het in beheer en verantwoordelijkheid uitbesteden aan Interflon. Interflon levert de uren voor smeertechnisch onderhoud via een gecertificeerde partner. Interflon voert met eigen mensen planning- en inspectiecontroles uit (project management 15%).
-                </p>
+              <div class="space-y-2 relative group  p-3 rounded-2xl transition" :class="isSectionExcluded('smeeronderhoud_beheer') ? 'print:hidden bg-slate-50 border-2 border-dashed border-slate-300 opacity-60' : ''">
+                <div v-if="isSectionExcluded('smeeronderhoud_beheer')" class="print:hidden flex items-center justify-between text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mb-2">
+                  <span class="flex items-center gap-1 font-semibold">
+                    <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                    Deze sectie is uitgesloten van de uiteindelijke PDF
+                  </span>
+                  <button @click="toggleSectionExclusion('smeeronderhoud_beheer')" class="text-sky-600 hover:text-sky-800 font-bold underline cursor-pointer text-[11px]">
+                    ↩️ Herstel in PDF
+                  </button>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <h4 class="text-sm font-bold text-slate-900">Smeeronderhoud in beheer van Interflon</h4>
+                  </div>
+                  <div class="flex items-center gap-2 print:hidden">
+                    <button @click="toggleSectionExclusion('smeeronderhoud_beheer')" class="text-slate-400 hover:text-rose-600 text-[11px] font-semibold cursor-pointer">
+                      {{ isSectionExcluded('smeeronderhoud_beheer') ? 'Herstel' : 'Uitsluiten uit PDF' }}
+                    </button>
+                    <button @click="openEditSectionModal('smeeronderhoud_beheer', 'Smeeronderhoud in Beheer van Interflon', false)" class="text-sky-600 hover:text-sky-800 text-xs font-semibold cursor-pointer">
+                      ✏️ Bewerk
+                    </button>
+                  </div>
+                </div>
+                <div class="text-xs text-slate-600 leading-relaxed" v-html="renderSectionContent(proposalData.custom_texts?.smeeronderhoud_beheer)"></div>
+              </div>
                 <div class="bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs font-mono grid grid-cols-3 gap-2 my-2">
                   <div>1e jaar (opstart): <strong>{{ workHoursForm.work_days_year1 || 87 }} werkdagen</strong><span v-if="proposalSummary.doorsmeren_days > 0" class="text-[10px] text-amber-700 block font-sans">(incl. {{ proposalSummary.doorsmeren_days }}d initiële doorsmering)</span></div>
                   <div>2e jaar: <strong>{{ workHoursForm.work_days_per_year || 65 }} werkdagen</strong></div>
@@ -2483,10 +2557,31 @@
               </div>
 
               <div class="space-y-3">
-                <h4 class="text-sm font-bold text-slate-900">Toegepaste Servicetarieven</h4>
-                <p class="text-xs text-slate-600 leading-relaxed">
-                  Interflon werkt met regionaal gecertificeerde partners voor de uitvoer van smeertechnisch onderhoud. In fig. 4 vindt u een overzicht van de tarieven van de gecertificeerde partner en het administratieve opslagpercentage (<strong>{{ workHoursForm.partner_surcharge_pct }}%</strong>) dat Interflon hierin op regie zal verrekenen.
-                </p>
+              <div class="space-y-2 relative group  p-3 rounded-2xl transition" :class="isSectionExcluded('tarieven_partner_toelichting') ? 'print:hidden bg-slate-50 border-2 border-dashed border-slate-300 opacity-60' : ''">
+                <div v-if="isSectionExcluded('tarieven_partner_toelichting')" class="print:hidden flex items-center justify-between text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mb-2">
+                  <span class="flex items-center gap-1 font-semibold">
+                    <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                    Deze sectie is uitgesloten van de uiteindelijke PDF
+                  </span>
+                  <button @click="toggleSectionExclusion('tarieven_partner_toelichting')" class="text-sky-600 hover:text-sky-800 font-bold underline cursor-pointer text-[11px]">
+                    ↩️ Herstel in PDF
+                  </button>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <h4 class="text-sm font-bold text-slate-900">Toegepaste Servicetarieven</h4>
+                  </div>
+                  <div class="flex items-center gap-2 print:hidden">
+                    <button @click="toggleSectionExclusion('tarieven_partner_toelichting')" class="text-slate-400 hover:text-rose-600 text-[11px] font-semibold cursor-pointer">
+                      {{ isSectionExcluded('tarieven_partner_toelichting') ? 'Herstel' : 'Uitsluiten uit PDF' }}
+                    </button>
+                    <button @click="openEditSectionModal('tarieven_partner_toelichting', 'Toelichting Servicetarieven Partner', false)" class="text-sky-600 hover:text-sky-800 text-xs font-semibold cursor-pointer">
+                      ✏️ Bewerk
+                    </button>
+                  </div>
+                </div>
+                <div class="text-xs text-slate-600 leading-relaxed" v-html="renderSectionContent(proposalData.custom_texts?.tarieven_partner_toelichting)"></div>
+              </div>
 
                 <!-- Fig. 4: Partner Tarieven met ZICHTBARE 15% OPSLAG -->
                 <div class="overflow-x-auto rounded-xl border border-red-600 mt-2">
@@ -2523,7 +2618,31 @@
 
               <!-- Fig. 5: Interflon Tarieven -->
               <div class="space-y-3 border-t border-slate-100 pt-4">
-                <p class="text-xs text-slate-600">De tarieven voor alle overige door Interflon aangeboden services ziet u in fig. 5:</p>
+              <div class="space-y-2 relative group  p-3 rounded-2xl transition" :class="isSectionExcluded('tarieven_interflon_toelichting') ? 'print:hidden bg-slate-50 border-2 border-dashed border-slate-300 opacity-60' : ''">
+                <div v-if="isSectionExcluded('tarieven_interflon_toelichting')" class="print:hidden flex items-center justify-between text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mb-2">
+                  <span class="flex items-center gap-1 font-semibold">
+                    <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                    Deze sectie is uitgesloten van de uiteindelijke PDF
+                  </span>
+                  <button @click="toggleSectionExclusion('tarieven_interflon_toelichting')" class="text-sky-600 hover:text-sky-800 font-bold underline cursor-pointer text-[11px]">
+                    ↩️ Herstel in PDF
+                  </button>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <h4 class="text-xs font-bold text-slate-700">Overige Interflon Services</h4>
+                  </div>
+                  <div class="flex items-center gap-2 print:hidden">
+                    <button @click="toggleSectionExclusion('tarieven_interflon_toelichting')" class="text-slate-400 hover:text-rose-600 text-[11px] font-semibold cursor-pointer">
+                      {{ isSectionExcluded('tarieven_interflon_toelichting') ? 'Herstel' : 'Uitsluiten uit PDF' }}
+                    </button>
+                    <button @click="openEditSectionModal('tarieven_interflon_toelichting', 'Toelichting Overige Interflon Tarieven', false)" class="text-sky-600 hover:text-sky-800 text-xs font-semibold cursor-pointer">
+                      ✏️ Bewerk
+                    </button>
+                  </div>
+                </div>
+                <div class="text-xs text-slate-600 leading-relaxed" v-html="renderSectionContent(proposalData.custom_texts?.tarieven_interflon_toelichting)"></div>
+              </div>
                 <div class="overflow-x-auto rounded-xl border border-red-600">
                   <table class="w-full text-xs text-left">
                     <thead class="bg-red-600 text-white font-bold">
@@ -2596,15 +2715,31 @@
                 </div>
               </div>
 
-              <!-- Projectuitgangspunten -->
-              <div class="space-y-2">
-                <h4 class="text-sm font-bold text-slate-900">Project uitgangspunten</h4>
-                <ul class="list-disc pl-5 text-xs text-slate-700 space-y-1.5 leading-relaxed">
-                  <li>Uitvoering van smeertechnisch onderhoud voor de duur van <strong>{{ calcYears * 12 }} maanden ({{ calcYears }} jaar)</strong>.</li>
-                  <li>Uitvoeringskosten zijn gebaseerd op praktische tijdsduur en businesscase calculaties en worden 3-maandelijks geëvalueerd.</li>
-                  <li>Werkzaamheden worden uitgevoerd op werkdagen tussen 07:00 en 17:00 uur (minimaal 8 uur per dag inclusief reistijd).</li>
-                  <li>Bij uitbreiding van de scope met nieuwe afdelingen worden deze op dezelfde ILAC-licentie toegevoegd zonder extra softwarekosten.</li>
-                </ul>
+              <!-- Projectuitgangspunten (Template Sectie) -->
+              <div class="space-y-2 relative group  p-3 rounded-2xl transition" :class="isSectionExcluded('project_uitgangspunten') ? 'print:hidden bg-slate-50 border-2 border-dashed border-slate-300 opacity-60' : ''">
+                <div v-if="isSectionExcluded('project_uitgangspunten')" class="print:hidden flex items-center justify-between text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mb-2">
+                  <span class="flex items-center gap-1 font-semibold">
+                    <svg class="w-4 h-4 text-rose-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                    Deze sectie is uitgesloten van de uiteindelijke PDF
+                  </span>
+                  <button @click="toggleSectionExclusion('project_uitgangspunten')" class="text-sky-600 hover:text-sky-800 font-bold underline cursor-pointer text-[11px]">
+                    ↩️ Herstel in PDF
+                  </button>
+                </div>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2">
+                    <h4 class="text-sm font-bold text-slate-900">Project uitgangspunten</h4>
+                  </div>
+                  <div class="flex items-center gap-2 print:hidden">
+                    <button @click="toggleSectionExclusion('project_uitgangspunten')" class="text-slate-400 hover:text-rose-600 text-[11px] font-semibold cursor-pointer">
+                      {{ isSectionExcluded('project_uitgangspunten') ? 'Herstel' : 'Uitsluiten uit PDF' }}
+                    </button>
+                    <button @click="openEditSectionModal('project_uitgangspunten', 'Projectuitgangspunten', false)" class="text-sky-600 hover:text-sky-800 text-xs font-semibold cursor-pointer">
+                      ✏️ Bewerk
+                    </button>
+                  </div>
+                </div>
+                <div class="text-xs text-slate-600 leading-relaxed" v-html="renderSectionContent(proposalData.custom_texts?.project_uitgangspunten)"></div>
               </div>
 
               <!-- Leveringsvoorwaarden (BEVEILIGD ONDER BEHEERDERSMODUS) -->
@@ -4351,6 +4486,247 @@
     </div>
   </div>
 
+
+  <!-- ========================================================================= -->
+  <!-- MODAL & PRINT VIEW: AFDRUKVERSIE CALCULATIE (INTERNE CIJFERCONTROLE)       -->
+  <!-- ========================================================================= -->
+  <div v-if="showCalcPrintModal && dossier" class="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 print:static print:inset-auto print:bg-white print:p-0 print:block">
+    <div class="bg-white rounded-2xl max-w-6xl w-full max-h-[94vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden print:max-w-none print:max-h-none print:shadow-none print:border-none print:rounded-none print:overflow-visible">
+      
+      <!-- Modal Top Toolbar (Verborgen bij printen) -->
+      <div class="px-6 py-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0 print:hidden">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          </div>
+          <div>
+            <h3 class="text-sm font-bold tracking-tight">Afdrukversie Calculatie &mdash; Interne Cijfercontrole</h3>
+            <p class="text-[11px] text-slate-400">Volledig intern rekenoverzicht los van het klantgerichte PDF contractvoorstel</p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="flex items-center gap-2 text-xs text-slate-200 bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-700 cursor-pointer">
+            <input type="checkbox" v-model="calcPrintIncludePoints" class="rounded text-sky-500 focus:ring-sky-500">
+            <span>Inclusief losse ILAC-puntenlijst ({{ ilacPoints.length }})</span>
+          </label>
+
+          <button @click="executeCalcPrint" class="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs shadow-xs transition flex items-center gap-1.5 cursor-pointer">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+            <span>Afdrukken / Opslaan als PDF</span>
+          </button>
+
+          <button @click="closeCalcPrintModal" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs transition cursor-pointer">
+            Sluiten
+          </button>
+        </div>
+      </div>
+
+      <!-- Printable Audit Document Body -->
+      <div class="flex-1 overflow-y-auto p-6 sm:p-8 space-y-6 text-xs text-slate-800 print:overflow-visible print:p-0 print:space-y-4">
+        
+        <!-- Header Block -->
+        <div class="border-b-2 border-slate-900 pb-4 flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div class="text-[10px] font-bold uppercase tracking-widest text-red-600">Interflon L.A.A.S. Suite &bull; Interne Cijfercontrole (Niet voor klant)</div>
+            <h2 class="text-xl font-black text-slate-900 mt-0.5">{{ dossier.customer }} &mdash; {{ dossier.department }}</h2>
+            <p class="text-xs text-slate-600 mt-0.5">Contract: <strong>{{ dossier.contract_name }}</strong> &bull; Status: <strong>{{ dossier.status || 'Concept' }}</strong></p>
+          </div>
+          <div class="text-right font-mono text-[11px] bg-slate-50 border border-slate-200 px-3.5 py-2 rounded-xl print:bg-white">
+            <div>Looptijd: <strong>{{ calcYears }} Jaar ({{ calcYears * 12 }} mnd)</strong></div>
+            <div>Unieke ILAC-regels: <strong>{{ calculationSummary.total_points || 0 }}</strong></div>
+            <div>Afdrukdatum: <strong>{{ new Date().toLocaleDateString('nl-BE') }}</strong></div>
+          </div>
+        </div>
+
+        <!-- Blok 1: Fase 1 Smeermiddelen & Verpakkingen -->
+        <div class="space-y-2">
+          <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-900 border-l-4 border-emerald-600 pl-2">
+            1. Fase 1 &mdash; Smeermiddelen, Verpakkingen &amp; Nettoprijzen ({{ calcYears }} Jaar)
+          </h4>
+          <table class="w-full text-left border-collapse text-[11px] border border-slate-300">
+            <thead class="bg-slate-100 text-slate-700 font-bold border-b border-slate-300">
+              <tr>
+                <th class="py-1.5 px-2 border-r border-slate-200">Product</th>
+                <th class="py-1.5 px-2 border-r border-slate-200">Tool</th>
+                <th class="py-1.5 px-1.5 text-center border-r border-slate-200">Ptn</th>
+                <th class="py-1.5 px-2 text-right border-r border-slate-200">{{ calcYears }}J Verbruik</th>
+                <th class="py-1.5 px-2 border-r border-slate-200">Verpakking (Art.nr)</th>
+                <th class="py-1.5 px-1.5 text-center border-r border-slate-200">Units</th>
+                <th class="py-1.5 px-2 text-right border-r border-slate-200">Basis</th>
+                <th class="py-1.5 px-1.5 text-center border-r border-slate-200">Kort.%</th>
+                <th class="py-1.5 px-2 text-right border-r border-slate-200">Netto</th>
+                <th class="py-1.5 px-2 text-right">Lijntotaal</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200">
+              <tr v-for="prod in aggregatedProducts" :key="prod.combo_key || prod.product_name">
+                <td class="py-1.5 px-2 font-semibold text-slate-900 border-r border-slate-200">{{ prod.product_name }}</td>
+                <td class="py-1.5 px-2 text-slate-600 border-r border-slate-200">{{ prod.tool }}</td>
+                <td class="py-1.5 px-1.5 text-center font-mono border-r border-slate-200">{{ prod.points_count }}</td>
+                <td class="py-1.5 px-2 text-right font-mono border-r border-slate-200">{{ prod.contract_volume_display }}</td>
+                <td class="py-1.5 px-2 border-r border-slate-200">{{ prod.packaging }} <span class="font-mono text-slate-500">({{ prod.article_nr || '-' }})</span></td>
+                <td class="py-1.5 px-1.5 text-center font-mono font-bold border-r border-slate-200">{{ prod.packages_needed }}</td>
+                <td class="py-1.5 px-2 text-right font-mono border-r border-slate-200">&euro; {{ formatNum(prod.base_unit_price) }}</td>
+                <td class="py-1.5 px-1.5 text-center font-mono border-r border-slate-200">{{ prod.discount_pct || 0 }}%</td>
+                <td class="py-1.5 px-2 text-right font-mono border-r border-slate-200">&euro; {{ formatNum(prod.net_unit_price) }}</td>
+                <td class="py-1.5 px-2 text-right font-mono font-bold">&euro; {{ formatNum(prod.line_total) }}</td>
+              </tr>
+            </tbody>
+            <tfoot class="bg-slate-100 font-bold border-t border-slate-300">
+              <tr>
+                <td colspan="9" class="py-1.5 px-2 text-right uppercase">Subtotaal Smeermiddelen ({{ calcYears }} Jaar):</td>
+                <td class="py-1.5 px-2 text-right font-mono text-emerald-800">&euro; {{ formatNum(calculationSummary.total_products_cost) }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        <!-- Blok 2: Fase 2 Doorsmeren -->
+        <div v-if="proposalSummary.doorsmeren_breakdown && proposalSummary.doorsmeren_breakdown.length > 0" class="space-y-2 break-inside-avoid">
+          <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-900 border-l-4 border-amber-500 pl-2">
+            2. Fase 2 &mdash; Doorsmeren &amp; Initiële Vulling (Opstart Jaar 1)
+          </h4>
+          <table class="w-full text-left border-collapse text-[11px] border border-slate-300">
+            <thead class="bg-amber-50 text-amber-950 font-bold border-b border-slate-300">
+              <tr>
+                <th class="py-1.5 px-2 border-r border-slate-200">Product</th>
+                <th class="py-1.5 px-2 border-r border-slate-200">Verpakking</th>
+                <th class="py-1.5 px-2 text-center border-r border-slate-200">Extra Units</th>
+                <th class="py-1.5 px-2 text-right border-r border-slate-200">Eenheidsprijs</th>
+                <th class="py-1.5 px-2 text-center border-r border-slate-200">Doorsmeertijd</th>
+                <th class="py-1.5 px-2 text-right">Productkost J1</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200">
+              <tr v-for="ds in proposalSummary.doorsmeren_breakdown" :key="ds.combo_key || ds.product_name">
+                <td class="py-1.5 px-2 font-semibold border-r border-slate-200">{{ ds.product_name }}</td>
+                <td class="py-1.5 px-2 border-r border-slate-200">{{ ds.packaging }}</td>
+                <td class="py-1.5 px-2 text-center font-mono font-bold border-r border-slate-200">{{ ds.extra_units }}</td>
+                <td class="py-1.5 px-2 text-right font-mono border-r border-slate-200">&euro; {{ formatNum(ds.unit_price) }}</td>
+                <td class="py-1.5 px-2 text-center font-mono border-r border-slate-200">{{ formatNum(ds.hours || 0) }} u</td>
+                <td class="py-1.5 px-2 text-right font-mono font-bold">&euro; {{ formatNum(ds.line_total) }}</td>
+              </tr>
+            </tbody>
+            <tfoot class="bg-amber-50 font-bold border-t border-slate-300">
+              <tr>
+                <td colspan="4" class="py-1.5 px-2 text-right uppercase">Subtotaal Doorsmeren (J1):</td>
+                <td class="py-1.5 px-2 text-center font-mono">{{ formatNum(proposalSummary.doorsmeren_hours || 0) }} u (&rarr; {{ proposalSummary.doorsmeren_days || 0 }}d)</td>
+                <td class="py-1.5 px-2 text-right font-mono">&euro; {{ formatNum(proposalSummary.doorsmeren_total || 0) }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        <!-- Blok 3: Hardware & Materiaalkaarten -->
+        <div v-if="materialGroups && materialGroups.some(g => g.items && g.items.length > 0)" class="space-y-2 break-inside-avoid">
+          <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-900 border-l-4 border-indigo-600 pl-2">
+            3. Fase 2 &mdash; Hardware, Tools &amp; Materiaalkaarten
+          </h4>
+          <table class="w-full text-left border-collapse text-[11px] border border-slate-300">
+            <thead class="bg-slate-100 text-slate-700 font-bold border-b border-slate-300">
+              <tr>
+                <th class="py-1.5 px-2 border-r border-slate-200">Kaart / Groep</th>
+                <th class="py-1.5 px-2 border-r border-slate-200">Art.nr</th>
+                <th class="py-1.5 px-2 border-r border-slate-200">Omschrijving</th>
+                <th class="py-1.5 px-2 border-r border-slate-200">Type</th>
+                <th class="py-1.5 px-2 text-center border-r border-slate-200">Aantal</th>
+                <th class="py-1.5 px-2 text-right border-r border-slate-200">Netto</th>
+                <th class="py-1.5 px-2 text-right">Totaal</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200">
+              <template v-for="grp in materialGroups" :key="grp.id">
+                <tr v-for="m in (grp.items || [])" :key="m.id">
+                  <td class="py-1.5 px-2 text-slate-600 border-r border-slate-200">{{ grp.title || grp.name }}</td>
+                  <td class="py-1.5 px-2 font-mono border-r border-slate-200">{{ m.article_nr || '-' }}</td>
+                  <td class="py-1.5 px-2 font-semibold border-r border-slate-200">{{ m.description }}</td>
+                  <td class="py-1.5 px-2 border-r border-slate-200">{{ m.item_type || 'Eenmalig' }}</td>
+                  <td class="py-1.5 px-2 text-center font-mono border-r border-slate-200">{{ m.qty }} {{ m.unit }}</td>
+                  <td class="py-1.5 px-2 text-right font-mono border-r border-slate-200">&euro; {{ formatNum(m.net_price) }}</td>
+                  <td class="py-1.5 px-2 text-right font-mono font-bold">&euro; {{ formatNum(m.line_total) }}</td>
+                </tr>
+              </template>
+            </tbody>
+            <tfoot class="bg-slate-100 font-bold border-t border-slate-300">
+              <tr>
+                <td colspan="6" class="py-1.5 px-2 text-right uppercase">Subtotaal Hardware &amp; Materialen:</td>
+                <td class="py-1.5 px-2 text-right font-mono">&euro; {{ formatNum(proposalSummary.hardware_total || 0) }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        <!-- Blok 4 & 5: Werkuren & Synthese -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 break-inside-avoid">
+          <div class="border border-slate-300 rounded-xl p-3 space-y-1.5">
+            <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-900 border-b border-slate-200 pb-1">4. Werkuren, Dagen &amp; Tarieven</h4>
+            <div class="flex justify-between"><span>Audit taaktijd (lijntotaal):</span><strong class="font-mono">{{ calculationSummary.recurring_execution_hours_per_year || 0 }} u/jr (+ {{ calculationSummary.one_off_execution_hours || 0 }} u J1)</strong></div>
+            <div class="flex justify-between"><span>Werkdagen Jaar 1 (opstart):</span><strong class="font-mono">{{ workHoursForm.work_days_year1 || 0 }} dagen ({{ workHoursForm.work_days_per_year || 0 }}d + {{ proposalSummary.audit_one_off_days || 0 }}d audit + {{ proposalSummary.doorsmeren_days || 0 }}d doorsm.)</strong></div>
+            <div class="flex justify-between"><span>Werkdagen vervolgjaren:</span><strong class="font-mono">{{ workHoursForm.work_days_per_year || 0 }} dagen/jr</strong></div>
+            <div class="flex justify-between"><span>Partner uurtarief (+{{ workHoursForm.partner_surcharge_pct }}%):</span><strong class="font-mono">&euro; {{ formatNum(workHoursForm.hourly_rate_partner) }}/u (&rarr; &euro; {{ formatNum((workHoursForm.hourly_rate_partner || 0) * (1 + (workHoursForm.partner_surcharge_pct || 0) / 100)) }}/u)</strong></div>
+            <div class="flex justify-between"><span>Totaal partneruren ({{ proposalSummary.total_work_days || 0 }}d):</span><strong class="font-mono">{{ proposalSummary.partner_hours || 0 }} u (&euro; {{ formatNum(proposalSummary.partner_hours_cost || 0) }})</strong></div>
+            <div class="flex justify-between"><span>Reiskosten ({{ proposalSummary.travel_days || 0 }}d):</span><strong class="font-mono">&euro; {{ formatNum(proposalSummary.travel_total_cost || 0) }}</strong></div>
+            <div class="flex justify-between border-t border-slate-200 pt-1"><span>PM ({{ workHoursForm.pm_pct }}%) &amp; Sup ({{ workHoursForm.supervision_pct }}%) excl. doorsm.:</span><strong class="font-mono">{{ proposalSummary.pm_hours || 0 }}u + {{ proposalSummary.sup_hours || 0 }}u (&euro; {{ formatNum(proposalSummary.management_cost || 0) }})</strong></div>
+            <div class="flex justify-between"><span>Analyses ({{ workHoursForm.oil_analyses_per_year || 0 }}/jr) / Software / Training:</span><strong class="font-mono">&euro; {{ formatNum((proposalSummary.analyses_cost || 0) + (proposalSummary.software_cost || 0) + (proposalSummary.training_cost || 0)) }}</strong></div>
+          </div>
+
+          <div class="border border-slate-300 rounded-xl p-3 space-y-1.5 bg-slate-50 print:bg-white">
+            <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-900 border-b border-slate-200 pb-1">5. Synthese Contractwaarde &amp; Maandfee</h4>
+            <div class="flex justify-between"><span>1. Smeermiddelen ({{ calcYears }} Jaar):</span><strong class="font-mono">&euro; {{ formatNum(proposalSummary.products_total || 0) }}</strong></div>
+            <div class="flex justify-between"><span>1b. Doorsmeren (Eenmalig J1):</span><strong class="font-mono">&euro; {{ formatNum(proposalSummary.doorsmeren_total || 0) }}</strong></div>
+            <div class="flex justify-between"><span>2. Hardware &amp; Materialen:</span><strong class="font-mono">&euro; {{ formatNum(proposalSummary.hardware_total || 0) }}</strong></div>
+            <div class="flex justify-between"><span>3. Uitvoering &amp; Werkuren (Partner + Reis):</span><strong class="font-mono">&euro; {{ formatNum(proposalSummary.total_execution_cost || 0) }}</strong></div>
+            <div class="flex justify-between"><span>4. Management &amp; Begeleiding (Interflon):</span><strong class="font-mono">&euro; {{ formatNum(proposalSummary.management_cost || 0) }}</strong></div>
+            <div class="flex justify-between"><span>5. Analyses, Software &amp; Training:</span><strong class="font-mono">&euro; {{ formatNum((proposalSummary.analyses_cost || 0) + (proposalSummary.software_cost || 0) + (proposalSummary.training_cost || 0)) }}</strong></div>
+            <div class="flex justify-between border-t border-slate-300 pt-1 text-xs"><span>TOTALE CONTRACTWAARDE:</span><strong class="font-mono">&euro; {{ formatNum(proposalSummary.grand_contract_total || 0) }}</strong></div>
+            <div class="flex justify-between border-t-2 border-slate-900 pt-1.5 text-sm font-black">
+              <span>MAANDELIJKSE CONTRACT-FEE ({{ calcYears * 12 }} mnd):</span>
+              <span class="font-mono">&euro; {{ formatNum(proposalSummary.total_monthly_fee || proposalSummary.monthly_fee || 0) }} / mnd</span>
+            </div>
+            <div v-if="proposalSummary.surcharge_active" class="text-[10px] text-amber-800 text-right font-mono">
+              (Basisfee &euro; {{ formatNum(proposalSummary.base_monthly_fee) }} + {{ proposalSummary.surcharge_name }} {{ proposalSummary.surcharge_percentage }}%: &euro; {{ formatNum(proposalSummary.surcharge_monthly) }}/mnd)
+            </div>
+          </div>
+        </div>
+
+        <!-- Blok 6: Optionele ILAC-puntenlijst -->
+        <div v-if="calcPrintIncludePoints" class="space-y-2 pt-2 break-before-page">
+          <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-900 border-l-4 border-sky-600 pl-2">
+            6. Gedetailleerde ILAC-Smeerpuntenlijst ({{ ilacPoints.length }} regels)
+          </h4>
+          <table class="w-full text-left border-collapse text-[10px] border border-slate-300">
+            <thead class="bg-slate-100 text-slate-700 font-bold border-b border-slate-300">
+              <tr>
+                <th class="py-1 px-1.5 border-r border-slate-200">Locatie</th>
+                <th class="py-1 px-1.5 border-r border-slate-200">Machine / Deel / Punt</th>
+                <th class="py-1 px-1 text-center border-r border-slate-200">Aant.</th>
+                <th class="py-1 px-1.5 border-r border-slate-200">Tool</th>
+                <th class="py-1 px-1.5 border-r border-slate-200">Product</th>
+                <th class="py-1 px-1.5 text-right border-r border-slate-200">Volume</th>
+                <th class="py-1 px-1.5 text-right border-r border-slate-200">Tijd</th>
+                <th class="py-1 px-1.5">Taken</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200">
+              <tr v-for="pt in ilacPoints" :key="pt.point_id">
+                <td class="py-1 px-1.5 border-r border-slate-200">{{ pt.location }}</td>
+                <td class="py-1 px-1.5 border-r border-slate-200">{{ pt.machine }} &bull; {{ pt.maintenance_part }}</td>
+                <td class="py-1 px-1 text-center font-mono border-r border-slate-200">{{ pt.point_count }}</td>
+                <td class="py-1 px-1.5 border-r border-slate-200">{{ pt.tool }}</td>
+                <td class="py-1 px-1.5 border-r border-slate-200">{{ pt.product_name }}</td>
+                <td class="py-1 px-1.5 text-right font-mono border-r border-slate-200">{{ pt.volume_display }}</td>
+                <td class="py-1 px-1.5 text-right font-mono border-r border-slate-200">{{ pt.time_in_minutes }}m</td>
+                <td class="py-1 px-1.5">{{ (pt.tasks || []).map(t => t.task_name + ' (' + t.interval_days + 'd)').join(', ') }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
   <!-- Modal 11: Edit Section Text Modal -->
   <div v-if="editSectionModal.show" class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 space-y-4">
@@ -4407,6 +4783,12 @@
             </button>
             <button type="button" @click="insertWysiwygTag('[Contractduur]')" title="Contractduur dynamisch invoegen" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:border-sky-400 text-sky-700 font-mono text-[10px] cursor-pointer">
               [Contractduur]
+            </button>
+            <button type="button" @click="insertWysiwygTag('[AantalPunten]')" title="Aantal unieke smeerpunten dynamisch invoegen" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:border-sky-400 text-sky-700 font-mono text-[10px] cursor-pointer">
+              [AantalPunten]
+            </button>
+            <button type="button" @click="insertWysiwygTag('[OpslagPct]')" title="Administratieve opslag % dynamisch invoegen" class="px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:border-sky-400 text-sky-700 font-mono text-[10px] cursor-pointer">
+              [OpslagPct]
             </button>
           </div>
         </div>
@@ -4530,6 +4912,13 @@
           class="px-4 py-2 border-b-2 text-xs transition rounded-t-lg flex items-center gap-2"
         >
           <span>⛽ 4. Tijdelijke Grondstoffentoeslag</span>
+        </button>
+        <button 
+          @click="suiteSettingsTab = 'proposal_template'" 
+          :class="suiteSettingsTab === 'proposal_template' ? 'border-sky-600 text-sky-700 bg-white font-bold' : 'border-transparent text-slate-500 hover:text-slate-800 font-medium'"
+          class="px-4 py-2 border-b-2 text-xs transition rounded-t-lg flex items-center gap-2"
+        >
+          <span>📄 PDF Voorstel Template</span>
         </button>
       </div>
 
@@ -5119,6 +5508,39 @@
             </div>
           </div>
         </div>
+
+        <!-- TAB 5: PDF VOORSTEL STANDAARD TEMPLATE -->
+        <div v-if="suiteSettingsTab === 'proposal_template'" class="space-y-4">
+          <div class="p-4 rounded-2xl border border-sky-200 bg-sky-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h4 class="text-xs font-bold text-slate-900 uppercase tracking-wider">Standaard Secties van het PDF Contractvoorstel</h4>
+              <p class="text-[11px] text-slate-600 mt-0.5">
+                Beheer hier alle algemene omschrijvingen en juridische voorwaarden voor nieuwe contractvoorstellen. Gebruik tags zoals <code class="bg-white px-1 rounded">[Klantnaam]</code>, <code class="bg-white px-1 rounded">[Afdeling]</code>, <code class="bg-white px-1 rounded">[AantalPunten]</code> en <code class="bg-white px-1 rounded">[Contractduur]</code> zodat contractspecifieke cijfers automatisch meeveranderen.
+              </p>
+            </div>
+            <button type="button" @click="resetSuiteProposalTemplate" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold text-xs shrink-0 cursor-pointer">
+              ↺ Fabrieksstandaard
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3">
+            <div v-for="sec in PROPOSAL_SECTION_DEFS" :key="sec.key" class="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-mono text-[10px] font-bold">{{ sec.page }}</span>
+                  <span class="text-xs font-bold text-slate-900">{{ sec.title }}</span>
+                  <span v-if="sec.isContractSpecific" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">Contractspecifiek</span>
+                  <span v-if="sec.isLegal" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800">Juridisch</span>
+                </div>
+                <button type="button" @click="openEditSectionModal(sec.key, sec.title + ' (Standaard Template)', sec.isLegal, 'suite_template')" class="px-3 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 font-bold text-xs cursor-pointer">
+                  ✏️ Bewerken in WYSIWYG
+                </button>
+              </div>
+              <div class="text-[11px] text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100 max-h-24 overflow-y-auto leading-relaxed" v-html="renderSectionContent(suiteSettings.proposal_template?.[sec.key], true)"></div>
+            </div>
+          </div>
+        </div>
+
 
       </div>
 
@@ -6045,6 +6467,6 @@
 </div>
 
 <!-- Vue App Logic Script -->
-<script src="static/js/app.js?v=20261204_02"></script>
+<script src="static/js/app.js?v=20261207_01"></script>
 </body>
 </html>

@@ -5656,11 +5656,48 @@ const app = createApp({
 
     // =========================================================================
 
+    const DEFAULT_PROPOSAL_TEXTS = {
+      inleiding: 'Gedegen smeertechnisch onderhoud (STO) staat aan de basis van een betrouwbare industrie/productielocatie. Tot 40% van een onderhoudsbudget gaat op aan activiteiten die smeergerelateerd zijn. Denk hierbij aan schades, maar ook het vroegtijdig gepland vervangen van machineonderdelen. Doelstellingen:<ol><li>Verbeteren en stabiliseren van de technische beschikbaarheid</li><li>Reduceren smeergerelateerde schades (kosten uren - spares)</li><li>Optimaliseren van smeertechnisch onderhoud (kosten uren - lubricants)</li></ol>',
+      huidige_situatie: 'Het smeertechnisch onderhoud wordt reeds langere tijd uitgevoerd, maar er is behoefte aan verhoogde controle, transparantie en een geoptimaliseerd smeerplan. Interflon stelt een geborgde aanpak voor met MicPol®-technologie en onderbrenging in ILAC Pro.',
+      scope_toelichting: 'De totale scope bij <strong>[Klantnaam]</strong> van afdeling <strong>[Afdeling]</strong> voor dit optimalisatieproject bevat <strong>[AantalPunten] unieke (smeer)punten/acties</strong>. (Zie Fig. 1) Alle analyses en berekeningen in dit document zijn gebaseerd op onderstaande scope.',
+      projectaanpak: 'Om ervoor te zorgen dat de gedefinieerde doelstellingen worden bereikt, stelt Interflon een gestructureerde aanpak voor:<ol><li><strong>Documenteren &amp; beheren</strong> van smeerpunten, benodigde smeermiddelen en smeerfrequentie in de Interflon Lubrication management software ILAC Pro;</li><li><strong>Uitvoer van smeerwerkzaamheden</strong> door een Interflon gecertificeerde partner;</li><li><strong>Levering van gecertificeerde smeermiddelen</strong> met unieke MicPol®-technologie voor de beste wrijvingsvermindering op basis van een vast bedrag per maand;</li><li><strong>Kwaliteits- en optimalisatie-inspectie</strong> op smeertechnisch onderhoud door een Interflon Lubrication Consultant.</li></ol>',
+      waardepropositie: 'De detailopname van het smeeronderhoud toont een aanzienlijk besparingspotentieel aan, gerealiseerd door de inzet van Interflon MicPol®-technologie in combinatie met een geoptimaliseerde onderhoudsaanpak. Ten opzichte van het aangeboden voorstel bedraagt de directe besparing circa 32% per jaar.',
+      smeeronderhoud_beheer: 'Op verzoek van <strong>[Klantnaam]</strong> is dit voorstel gebaseerd op het in beheer en verantwoordelijkheid uitbesteden aan Interflon. Interflon levert de uren voor smeertechnisch onderhoud via een gecertificeerde partner. Interflon voert met eigen mensen planning- en inspectiecontroles uit (project management 15%).',
+      tarieven_partner_toelichting: 'Interflon werkt met regionaal gecertificeerde partners voor de uitvoer van smeertechnisch onderhoud. In fig. 4 vindt u een overzicht van de tarieven van de gecertificeerde partner en het administratieve opslagpercentage (<strong>[OpslagPct]%</strong>) dat Interflon hierin op regie zal verrekenen.',
+      tarieven_interflon_toelichting: 'De tarieven voor alle overige door Interflon aangeboden services ziet u in fig. 5:',
+      project_uitgangspunten: '<ul><li>Uitvoering van smeertechnisch onderhoud voor de duur van <strong>[ContractduurMaanden] maanden ([Contractduur])</strong>.</li><li>Uitvoeringskosten zijn gebaseerd op praktische tijdsduur en businesscase calculaties en worden 3-maandelijks geëvalueerd.</li><li>Werkzaamheden worden uitgevoerd op werkdagen tussen 07:00 en 17:00 uur (minimaal 8 uur per dag inclusief reistijd).</li><li>Bij uitbreiding van de scope met nieuwe afdelingen worden deze op dezelfde ILAC-licentie toegevoegd zonder extra softwarekosten.</li></ul>',
+      leveringsvoorwaarden: '1. Deze offerte is 30 dagen geldig na uitgifte.<br>2. Alle vermelde prijzen zijn in euro\'s en exclusief BTW.<br>3. Prijzen zijn inclusief reistijd en -kosten, maar exclusief verblijfskosten, met uitzondering van de arbeidstarieven voor uitvoer STO.<br>4. Prijsindexering arbeid conform tarievenlijst servicepartner éénmaal per kalenderjaar op basis van de Agoria formule in relatie tot PC 111.02.<br>5. Prijsindexering Interflon-services en -producten vindt éénmaal per kalenderjaar plaats.<br>6. Betaling: op fixed basis, met uitzondering van de uitvoering van het smeeronderhoud welke op regiebasis wordt doorbelast.'
+    };
+
+    const PROPOSAL_SECTION_DEFS = [
+      { key: 'inleiding', title: 'Inleiding & Doelstellingen', page: 'Blad 2', isContractSpecific: false, isLegal: false },
+      { key: 'huidige_situatie', title: 'Huidige Situatie & Behoefte', page: 'Blad 2', isContractSpecific: true, isLegal: false },
+      { key: 'scope_toelichting', title: 'Scope Toelichting (boven Fig. 1)', page: 'Blad 2', isContractSpecific: false, isLegal: false },
+      { key: 'projectaanpak', title: 'Projectaanpak (4 pijlers)', page: 'Blad 3', isContractSpecific: false, isLegal: false },
+      { key: 'waardepropositie', title: 'Waardepropositie Toelichting', page: 'Blad 3', isContractSpecific: true, isLegal: false },
+      { key: 'smeeronderhoud_beheer', title: 'Smeeronderhoud in Beheer (boven werkdagen)', page: 'Blad 4', isContractSpecific: false, isLegal: false },
+      { key: 'tarieven_partner_toelichting', title: 'Servicetarieven Partner Toelichting (boven Fig. 4)', page: 'Blad 5', isContractSpecific: false, isLegal: false },
+      { key: 'tarieven_interflon_toelichting', title: 'Interflon Tarieven Toelichting (boven Fig. 5)', page: 'Blad 5', isContractSpecific: false, isLegal: false },
+      { key: 'project_uitgangspunten', title: 'Projectuitgangspunten', page: 'Blad 6', isContractSpecific: false, isLegal: false },
+      { key: 'leveringsvoorwaarden', title: 'Leveringsvoorwaarden & Juridische Clausules', page: 'Blad 6', isContractSpecific: false, isLegal: true }
+    ];
+
+    const getMergedDefaultProposalTexts = () => {
+      const globalTpl = suiteSettings.value?.proposal_template || {};
+      const merged = {};
+      PROPOSAL_SECTION_DEFS.forEach(s => {
+        merged[s.key] = (globalTpl[s.key] !== undefined && globalTpl[s.key] !== '') ? globalTpl[s.key] : DEFAULT_PROPOSAL_TEXTS[s.key];
+      });
+      return merged;
+    };
+
     const proposalData = computed(() => {
 
       if (activeVersionSnapshot.value && activeVersionSnapshot.value.proposal) {
 
-        return activeVersionSnapshot.value.proposal;
+        const snapProp = activeVersionSnapshot.value.proposal;
+        snapProp.custom_texts = { ...getMergedDefaultProposalTexts(), ...(snapProp.custom_texts || {}) };
+        return snapProp;
 
       }
 
@@ -5670,7 +5707,7 @@ const app = createApp({
 
         dossier.value.proposal = {
 
-          client_ref: 'Marc Hellemans - Philippe de Witte',
+          client_ref: 'Management & Engineering',
 
           doc_id: 'BE/003500-01',
 
@@ -5684,21 +5721,11 @@ const app = createApp({
 
           total_pages: '6 (incl. titelpagina + bijlages)',
 
-          custom_texts: {
+          custom_texts: getMergedDefaultProposalTexts(),
 
-            inleiding: 'Gedegen smeertechnisch onderhoud (STO) staat aan de basis van een betrouwbare industrie/productielocatie. Tot 40% van een onderhoudsbudget gaat op aan activiteiten die smeergerelateerd zijn. Denk hierbij aan schades, maar ook het vroegtijdig gepland vervangen van machineonderdelen. Doelstellingen:\n1. Verbeteren en stabiliseren van de technische beschikbaarheid\n2. Reduceren smeergerelateerde schades (kosten uren - spares)\n3. Optimaliseren van smeertechnisch onderhoud (kosten uren - lubricants)',
+          client_address: 'Industrieweg 1, 2000 Antwerpen',
 
-            huidige_situatie: 'Het smeertechnisch onderhoud wordt reeds langere tijd uitgevoerd, maar er is behoefte aan verhoogde controle, transparantie en een geoptimaliseerd smeerplan. Interflon stelt een geborgde aanpak voor met MicPol®-technologie en onderbrenging in ILAC Pro.',
-
-            waardepropositie: 'De detailopname van het smeeronderhoud toont een aanzienlijk besparingspotentieel aan, gerealiseerd door de inzet van Interflon MicPol®-technologie in combinatie met een geoptimaliseerde onderhoudsaanpak. Ten opzichte van het aangeboden voorstel bedraagt de directe besparing circa 32% per jaar.',
-
-            leveringsvoorwaarden: '1. Deze offerte is 30 dagen geldig na uitgifte.\n2. Alle vermelde prijzen zijn in euro\'s en exclusief BTW.\n3. Prijzen zijn inclusief reistijd en -kosten, maar exclusief verblijfskosten, met uitzondering van de arbeidstarieven voor uitvoer STO.\n4. Prijsindexering arbeid conform tarievenlijst servicepartner éénmaal per kalenderjaar op basis van de Agoria formule in relatie tot PC 111.02.\n5. Prijsindexering Interflon-services en -producten vindt éénmaal per kalenderjaar plaats.\n6. Betaling: op fixed basis, met uitzondering van de uitvoering van het smeeronderhoud welke op regiebasis wordt doorbelast.'
-
-          },
-
-          client_address: 'Adolf Greinerstraat 14, 2660 Antwerpen, België',
-
-          company_number: 'BE 0401.574.852',
+          company_number: 'BE 0000.000.000',
 
           invoice_email: 'facturatie@klant.com',
 
@@ -5716,6 +5743,14 @@ const app = createApp({
 
         };
 
+      } else {
+        dossier.value.proposal.custom_texts = dossier.value.proposal.custom_texts || {};
+        const defaults = getMergedDefaultProposalTexts();
+        Object.keys(defaults).forEach(k => {
+          if (dossier.value.proposal.custom_texts[k] === undefined || dossier.value.proposal.custom_texts[k] === null || dossier.value.proposal.custom_texts[k] === '') {
+            dossier.value.proposal.custom_texts[k] = defaults[k];
+          }
+        });
       }
 
       return dossier.value.proposal;
@@ -6089,16 +6124,25 @@ const app = createApp({
       editSectionModal.value.content = e.target.innerHTML;
     };
 
-    const renderSectionContent = (content) => {
+    const renderSectionContent = (content, preserveTags = false) => {
       if (!content) return '';
       let str = String(content);
-      const custName = dossier.value?.customer || 'Klant';
-      const deptName = dossier.value?.department || 'Afdeling';
-      const durYears = `${calcYears.value} Jaar`;
-      str = str.replace(/\[Klantnaam\]/gi, custName)
-               .replace(/\[Klant\]/gi, custName)
-               .replace(/\[Afdeling\]/gi, deptName)
-               .replace(/\[Contractduur\]/gi, durYears);
+      if (!preserveTags) {
+        const custName = dossier.value?.customer || 'Klant';
+        const deptName = dossier.value?.department || 'Afdeling';
+        const yrs = parseInt(calcYears.value) || 3;
+        const durYears = `${yrs} Jaar`;
+        const durMonths = `${yrs * 12}`;
+        const totPoints = `${calculationSummary.value?.total_points || 0}`;
+        const opslagPct = `${workHoursForm.value?.partner_surcharge_pct ?? 15}`;
+        str = str.replace(/\[Klantnaam\]/gi, custName)
+                 .replace(/\[Klant\]/gi, custName)
+                 .replace(/\[Afdeling\]/gi, deptName)
+                 .replace(/\[ContractduurMaanden\]/gi, durMonths)
+                 .replace(/\[Contractduur\]/gi, durYears)
+                 .replace(/\[AantalPunten\]/gi, totPoints)
+                 .replace(/\[OpslagPct\]/gi, opslagPct);
+      }
       if (!/<[a-z][\s\S]*>/i.test(str)) {
         str = str.replace(/\n/g, '<br>');
       }
@@ -6129,7 +6173,7 @@ const app = createApp({
       return ['huidige_situatie', 'waardepropositie'].includes(key);
     };
 
-    const openEditSectionModal = (key, title, isLegal = false) => {
+    const openEditSectionModal = (key, title, isLegal = false, targetMode = 'contract') => {
 
       if (isLegal && !isUnlocked.value) {
 
@@ -6141,9 +6185,14 @@ const app = createApp({
 
       }
 
-      const texts = proposalData.value.custom_texts || {};
-
-      const currentContent = texts[key] || '';
+      let currentContent = '';
+      if (targetMode === 'suite_template') {
+        const tpl = suiteSettings.value?.proposal_template || {};
+        currentContent = tpl[key] !== undefined ? tpl[key] : (DEFAULT_PROPOSAL_TEXTS[key] || '');
+      } else {
+        const texts = proposalData.value.custom_texts || {};
+        currentContent = texts[key] || '';
+      }
 
       editSectionModal.value = {
 
@@ -6155,7 +6204,9 @@ const app = createApp({
 
         content: currentContent,
 
-        isLegal
+        isLegal,
+
+        targetMode
 
       };
 
@@ -6163,7 +6214,8 @@ const app = createApp({
 
         if (wysiwygEditor.value) {
 
-          wysiwygEditor.value.innerHTML = renderSectionContent(currentContent);
+          // Preserve dynamic [Tags] when editing template or contract text
+          wysiwygEditor.value.innerHTML = renderSectionContent(currentContent, true);
 
         }
 
@@ -6173,13 +6225,22 @@ const app = createApp({
 
     const saveSectionContent = async () => {
 
-      if (!proposalData.value.custom_texts) proposalData.value.custom_texts = {};
-
       if (wysiwygEditor.value) {
 
         editSectionModal.value.content = wysiwygEditor.value.innerHTML;
 
       }
+
+      if (editSectionModal.value.targetMode === 'suite_template') {
+        suiteSettings.value.proposal_template = suiteSettings.value.proposal_template || { ...DEFAULT_PROPOSAL_TEXTS };
+        suiteSettings.value.proposal_template[editSectionModal.value.key] = editSectionModal.value.content;
+        editSectionModal.value.show = false;
+        await saveSuiteSettings(false);
+        showToast('Standaard PDF-template sectie opgeslagen!');
+        return;
+      }
+
+      if (!proposalData.value.custom_texts) proposalData.value.custom_texts = {};
 
       proposalData.value.custom_texts[editSectionModal.value.key] = editSectionModal.value.content;
 
@@ -6189,6 +6250,39 @@ const app = createApp({
 
       showToast('Sectietekst opgeslagen!');
 
+    };
+
+    const saveProposalTextsAsGlobalTemplate = async () => {
+      if (!isUnlocked.value) {
+        showPasswordModal.value = true;
+        showToast('Beheerderswachtwoord vereist om het globale template bij te werken');
+        return;
+      }
+      if (!confirm('Huidige algemene teksten van dit voorstel opslaan als globale standaard voor alle nieuwe contracten?')) return;
+      suiteSettings.value.proposal_template = suiteSettings.value.proposal_template || {};
+      const currentTexts = proposalData.value?.custom_texts || {};
+      PROPOSAL_SECTION_DEFS.forEach(s => {
+        suiteSettings.value.proposal_template[s.key] = currentTexts[s.key] || DEFAULT_PROPOSAL_TEXTS[s.key] || '';
+      });
+      await saveSuiteSettings(false);
+      showToast('Algemene teksten opgeslagen als Standaard PDF Template!');
+    };
+
+    const applyGlobalTemplateToProposal = async () => {
+      if (!dossier.value) return;
+      if (!confirm('Alle algemene template-teksten overnemen uit het globale PDF Template? (Cijfers en tabellen blijven ongewijzigd)')) return;
+      await fetchSuiteSettings();
+      const merged = getMergedDefaultProposalTexts();
+      proposalData.value.custom_texts = { ...(proposalData.value.custom_texts || {}), ...merged };
+      await saveProposalConfig();
+      showToast('Standaard PDF Template overgenomen in dit contractvoorstel!');
+    };
+
+    const resetSuiteProposalTemplate = async () => {
+      if (!confirm('Alle standaardteksten in Suite Instellingen terugzetten naar de fabrieksstandaard?')) return;
+      suiteSettings.value.proposal_template = { ...DEFAULT_PROPOSAL_TEXTS };
+      await saveSuiteSettings(false);
+      showToast('PDF Voorstel Template hersteld naar standaard.');
     };
 
     const saveProposalConfig = async () => {
@@ -6241,10 +6335,34 @@ const app = createApp({
 
     };
 
+    // Print Modes: 'proposal' (Fase 3 Klantvoorstel) vs 'calculation' (Interne Cijfercontrole)
+    const printMode = ref('proposal');
+    const showCalcPrintModal = ref(false);
+    const calcPrintIncludePoints = ref(false);
+
+    const openCalcPrintModal = () => {
+      if (!dossier.value) return;
+      printMode.value = 'calculation';
+      showCalcPrintModal.value = true;
+    };
+
+    const closeCalcPrintModal = () => {
+      showCalcPrintModal.value = false;
+      printMode.value = 'proposal';
+    };
+
+    const executeCalcPrint = () => {
+      printMode.value = 'calculation';
+      nextTick(() => {
+        window.print();
+      });
+    };
+
     const printProposal = () => {
-
-      window.print();
-
+      printMode.value = 'proposal';
+      nextTick(() => {
+        window.print();
+      });
     };
 
     // Custom article modal in pricelist
@@ -6780,7 +6898,9 @@ const app = createApp({
 
       indexation: { active: false, percentage: 3.5, type: 'general', categories: ['Olien ', 'Food Olien', 'Vetten', 'Food Vetten', 'Reinigers'], effective_date: '', note: '', log: [] },
 
-      temporary_surcharge: { active: false, percentage: 5.0, name: 'Grondstoffentoeslag Olie (Straat van Hormuz)', categories: ['Olien ', 'Food Olien', 'Vetten', 'Food Vetten'] }
+      temporary_surcharge: { active: false, percentage: 5.0, name: 'Grondstoffentoeslag Olie (Straat van Hormuz)', categories: ['Olien ', 'Food Olien', 'Vetten', 'Food Vetten'] },
+
+      proposal_template: { ...DEFAULT_PROPOSAL_TEXTS }
 
     });
 
@@ -6791,7 +6911,9 @@ const app = createApp({
         try {
           const doc = await CloudDB.getDoc('settings', 'global_settings');
           if (doc && doc.data_json) {
-            suiteSettings.value = JSON.parse(doc.data_json);
+            const parsedS = JSON.parse(doc.data_json);
+            parsedS.proposal_template = { ...DEFAULT_PROPOSAL_TEXTS, ...(parsedS.proposal_template || {}) };
+            suiteSettings.value = parsedS;
           }
           return;
         } catch (err) {
@@ -6803,6 +6925,7 @@ const app = createApp({
         const res = await fetch('/api/settings/suite');
         const data = await res.json();
         if (res.ok && data.settings) {
+          data.settings.proposal_template = { ...DEFAULT_PROPOSAL_TEXTS, ...(data.settings.proposal_template || {}) };
           suiteSettings.value = data.settings;
         }
       } catch (e) {
@@ -6842,7 +6965,7 @@ const app = createApp({
 
     };
 
-    const saveSuiteSettings = async () => {
+    const saveSuiteSettings = async (closeModal = true) => {
 
       try {
 
@@ -6881,13 +7004,13 @@ const app = createApp({
         }
 
         if (isCloudMode) {
-          await CloudDB.setDoc('settings', 'suite_settings', {
-            name: 'suite_settings',
+          await CloudDB.setDoc('settings', 'global_settings', {
+            name: 'global_settings',
             data_json: JSON.stringify(suiteSettings.value),
             updated_at: new Date().toISOString()
           });
           showToast('Suite-instellingen opgeslagen en gesynchroniseerd!');
-          showSuiteSettingsModal.value = false;
+          if (closeModal) showSuiteSettingsModal.value = false;
           if (dossier.value) {
             await recalculateAndSaveCloudDossier(false);
           }
@@ -6910,7 +7033,7 @@ const app = createApp({
 
           showToast('Suite-instellingen opgeslagen en gesynchroniseerd!');
 
-          showSuiteSettingsModal.value = false;
+          if (closeModal) showSuiteSettingsModal.value = false;
 
           if (selectedCustomer.value && selectedDepartment.value && selectedContract.value) {
 
@@ -9052,6 +9175,16 @@ const app = createApp({
       submitSurchargeUpdate,
 
       printProposal,
+      printMode,
+      showCalcPrintModal,
+      calcPrintIncludePoints,
+      openCalcPrintModal,
+      closeCalcPrintModal,
+      executeCalcPrint,
+      PROPOSAL_SECTION_DEFS,
+      saveProposalTextsAsGlobalTemplate,
+      applyGlobalTemplateToProposal,
+      resetSuiteProposalTemplate,
 
       materialMode,
 
