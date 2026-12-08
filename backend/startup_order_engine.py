@@ -323,51 +323,70 @@ def generate_startup_order_excel(order_data, output_path):
     ws['A3'] = f"Bufferperiode: {months} Maanden opstartvoorraad (inclusief 100% eenmalige taken & doorsmeren)"
     ws['A3'].font = Font(name="Calibri", size=10, bold=True, color="059669")
 
-    # KPI Summary block
+    # KPI Summary block (klantgericht: zonder interne inkoopkost)
     ws['A5'] = "Type"
     ws['B5'] = "Aantal Artikelen"
     ws['C5'] = "Totaal Units"
     ws['D5'] = "Totale Verkoopwaarde (€)"
-    ws['E5'] = "Totale Inkoopkost (€)"
-    for col in ['A', 'B', 'C', 'D', 'E']:
+    for col in ['A', 'B', 'C', 'D']:
         c = ws[f'{col}5']
         c.font = font_section
         c.fill = fill_section
         c.alignment = Alignment(horizontal='center' if col != 'A' else 'left')
 
-    consumables = [it for it in order_data.get('items', []) if it.get('item_type') == 'consumable']
-    hardware = [it for it in order_data.get('items', []) if it.get('item_type') == 'hardware']
+    def _item_line_total(it):
+        if it.get('line_total') is not None:
+            return float(it.get('line_total') or 0.0)
+        if it.get('total_sales') is not None:
+            return float(it.get('total_sales') or 0.0)
+        return float(it.get('qty', 0) or 0) * float(it.get('net_unit_price', 0.0) or 0.0)
+
+    def _norm_type(it):
+        t = str(it.get('item_type') or '').strip().lower()
+        cat = str(it.get('category') or '').strip().lower()
+        if t in ['hardware', 'gereedschap'] or 'hardware' in cat or 'gereedschap' in cat:
+            return 'hardware'
+        if t in ['consumable', 'smeermiddel', 'smeermiddelen', 'reiniger', 'reinigers']:
+            return 'consumable'
+        return 'other'
+
+    all_items = order_data.get('items', [])
+    consumables = [it for it in all_items if _norm_type(it) == 'consumable']
+    hardware = [it for it in all_items if _norm_type(it) == 'hardware']
+    others = [it for it in all_items if _norm_type(it) == 'other']
 
     ws['A6'] = "Smeermiddelen & Reinigers"
     ws['B6'] = len(consumables)
     ws['C6'] = sum(it.get('qty', 0) for it in consumables)
-    ws['D6'] = round(sum(it.get('line_total', 0.0) for it in consumables), 2)
-    ws['E6'] = round(sum(it.get('total_purchase', 0.0) for it in consumables), 2)
+    ws['D6'] = round(sum(_item_line_total(it) for it in consumables), 2)
 
     ws['A7'] = "Hardware, Pompen & Tools"
     ws['B7'] = len(hardware)
     ws['C7'] = sum(it.get('qty', 0) for it in hardware)
-    ws['D7'] = round(sum(it.get('line_total', 0.0) for it in hardware), 2)
-    ws['E7'] = round(sum(it.get('total_purchase', 0.0) for it in hardware), 2)
+    ws['D7'] = round(sum(_item_line_total(it) for it in hardware), 2)
 
-    ws['A8'] = "TOTAAL START-UP ORDER"
-    ws['B8'] = summary.get('total_items_count', len(order_data.get('items', [])))
-    ws['C8'] = summary.get('total_units', sum(it.get('qty', 0) for it in order_data.get('items', [])))
-    ws['D8'] = summary.get('total_sales_value', round(sum(it.get('line_total', 0.0) for it in order_data.get('items', [])), 2))
-    ws['E8'] = summary.get('total_purchase_cost', round(sum(it.get('total_purchase', 0.0) for it in order_data.get('items', [])), 2))
+    ws['A8'] = "Overige / Handmatige Artikelen"
+    ws['B8'] = len(others)
+    ws['C8'] = sum(it.get('qty', 0) for it in others)
+    ws['D8'] = round(sum(_item_line_total(it) for it in others), 2)
 
-    for r in [6, 7, 8]:
-        for c in range(1, 6):
+    ws['A9'] = "TOTAAL START-UP ORDER"
+    ws['B9'] = len(all_items)
+    ws['C9'] = sum(it.get('qty', 0) for it in all_items)
+    ws['D9'] = round(sum(_item_line_total(it) for it in all_items), 2)
+
+    for r in [6, 7, 8, 9]:
+        for c in range(1, 5):
             cell = ws.cell(r, c)
             cell.border = thin_border
-            if r == 8:
+            if r == 9:
                 cell.font = font_data_bold
                 cell.fill = fill_total
             else:
                 cell.font = font_data
             if c in [2, 3]:
                 cell.alignment = Alignment(horizontal='center')
-            elif c in [4, 5]:
+            elif c == 4:
                 cell.alignment = Alignment(horizontal='right')
                 cell.number_format = '€ #,##0.00'
 
@@ -376,7 +395,7 @@ def generate_startup_order_excel(order_data, output_path):
         "Nr", "Art. Nr", "Omschrijving / Product", "Categorie", "Verpakking / Eenheid",
         "Tool / Toepassing", "Aantal Units", "Netto Prijs / St (excl)", "Totaal Bedrag (€)"
     ]
-    start_row = 11
+    start_row = 12
     for col_idx, h in enumerate(headers, 1):
         cell = ws.cell(start_row, col_idx, h)
         cell.font = font_header
@@ -390,17 +409,17 @@ def generate_startup_order_excel(order_data, output_path):
             cell.alignment = Alignment(horizontal='left')
 
     cur_row = start_row + 1
-    for idx, item in enumerate(order_data.get('items', []), 1):
+    for idx, item in enumerate(all_items, 1):
         row_cells = [
             ws.cell(cur_row, 1, idx),
             ws.cell(cur_row, 2, item.get('article_nr', '')),
-            ws.cell(cur_row, 3, item.get('description') or item.get('product_name', '')),
+            ws.cell(cur_row, 3, item.get('description') or item.get('product_name') or item.get('product', '')),
             ws.cell(cur_row, 4, item.get('category', '')),
             ws.cell(cur_row, 5, item.get('packaging', 'stuks')),
-            ws.cell(cur_row, 6, item.get('tool', '')),
+            ws.cell(cur_row, 6, item.get('tool') or item.get('notes', '')),
             ws.cell(cur_row, 7, item.get('qty', 1)),
-            ws.cell(cur_row, 8, item.get('net_unit_price', 0.0)),
-            ws.cell(cur_row, 9, item.get('line_total', 0.0))
+            ws.cell(cur_row, 8, float(item.get('net_unit_price', 0.0) or 0.0)),
+            ws.cell(cur_row, 9, _item_line_total(item))
         ]
 
         is_alt = (idx % 2 == 0)
@@ -428,14 +447,14 @@ def generate_startup_order_excel(order_data, output_path):
     tot_cell_label.font = font_data_bold
     tot_cell_label.alignment = Alignment(horizontal='right')
 
-    tot_units_val = sum(it.get('qty', 0) for it in order_data.get('items', []))
+    tot_units_val = sum(it.get('qty', 0) for it in all_items)
     tot_units_cell = ws.cell(cur_row, 7, tot_units_val)
     tot_units_cell.font = font_data_bold
     tot_units_cell.alignment = Alignment(horizontal='center')
     tot_units_cell.fill = fill_total
     tot_units_cell.border = thin_border
 
-    tot_sales_val = round(sum(it.get('line_total', 0.0) for it in order_data.get('items', [])), 2)
+    tot_sales_val = round(sum(_item_line_total(it) for it in all_items), 2)
     tot_val_cell = ws.cell(cur_row, 9, tot_sales_val)
     tot_val_cell.font = Font(name="Consolas", size=11, bold=True, color="047857")
     tot_val_cell.alignment = Alignment(horizontal='right')
@@ -536,8 +555,15 @@ def generate_startup_order_pdf(order_data, output_path):
     months = summary.get('months', 3)
     order_date = datetime.now().strftime('%d-%m-%Y')
 
+    def _pdf_line_total(it):
+        if it.get('line_total') is not None:
+            return float(it.get('line_total') or 0.0)
+        if it.get('total_sales') is not None:
+            return float(it.get('total_sales') or 0.0)
+        return float(it.get('qty', 0) or 0) * float(it.get('net_unit_price', 0.0) or 0.0)
+
     tot_units_val = sum(it.get('qty', 0) for it in order_data.get('items', []))
-    tot_sales_val = round(sum(it.get('line_total', 0.0) for it in order_data.get('items', [])), 2)
+    tot_sales_val = round(sum(_pdf_line_total(it) for it in order_data.get('items', [])), 2)
 
     elements.append(Paragraph("INTERFLON L.A.A.S. - START-UP ORDER", title_style))
     elements.append(Paragraph(f"<b>Klant:</b> {cust} &nbsp;|&nbsp; <b>Afdeling:</b> {dept} &nbsp;|&nbsp; <b>Contract:</b> {con_name} &nbsp;|&nbsp; <b>Datum:</b> {order_date}", subtitle_style))
@@ -589,12 +615,12 @@ def generate_startup_order_pdf(order_data, output_path):
         table_data.append([
             Paragraph(str(idx), td_style),
             Paragraph(str(item.get('article_nr', '-')), td_style),
-            Paragraph(str(item.get('description') or item.get('product_name', '')), td_bold),
+            Paragraph(str(item.get('description') or item.get('product_name') or item.get('product', '')), td_bold),
             Paragraph(str(item.get('category', '')), td_style),
             Paragraph(str(item.get('packaging', 'stuks')), td_style),
             Paragraph(str(item.get('qty', 1)), td_bold),
-            Paragraph(f"€ {item.get('net_unit_price', 0.0):,.2f}", td_right),
-            Paragraph(f"€ {item.get('line_total', 0.0):,.2f}", td_right_bold)
+            Paragraph(f"€ {float(item.get('net_unit_price', 0.0) or 0.0):,.2f}", td_right),
+            Paragraph(f"€ {_pdf_line_total(item):,.2f}", td_right_bold)
         ])
 
     # Total row

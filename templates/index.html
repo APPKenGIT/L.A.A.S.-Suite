@@ -157,7 +157,7 @@
   <!-- ========================================================================= -->
   <!-- TOP APP HEADER -->
   <!-- ========================================================================= -->
-  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs" :class="printMode === 'calculation' ? 'print:hidden' : ''">
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs" :class="(printMode === 'calculation' || printMode === 'startup_order') ? 'print:hidden' : ''">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
       <div @click="backToPortal" class="flex items-center gap-3 cursor-pointer hover:opacity-90 transition group" title="Terug naar portaal overzicht">
         <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-500 to-indigo-600 flex items-center justify-center text-white font-extrabold shadow-sm group-hover:scale-105 transition-transform">
@@ -210,7 +210,7 @@
   <!-- ========================================================================= -->
   <!-- MAIN CONTAINER -->
   <!-- ========================================================================= -->
-  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6" :class="printMode === 'calculation' ? 'print:hidden' : ''">
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6" :class="(printMode === 'calculation' || printMode === 'startup_order') ? 'print:hidden' : ''">
 
     <!-- ======================================================================= -->
     <!-- VIEW 1: CLIENTS & CONTRACTS PORTAL                                      -->
@@ -6142,7 +6142,7 @@
     <!-- ===================================================================== -->
     <!-- MODAL: START-UP ORDER SAMENSTELLEN & EXPORTEREN                      -->
     <!-- ===================================================================== -->
-    <div v-if="showStartupOrderModal" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-xs">
+    <div v-if="showStartupOrderModal" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-xs print:hidden">
       <div class="bg-white rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-100 animate-in fade-in zoom-in-95 duration-150 overflow-hidden">
         
         <!-- Header -->
@@ -6196,7 +6196,7 @@
                 min="1" 
                 max="36" 
                 v-model.number="startupOrderMonths" 
-                @change="fetchStartupOrder" 
+                @change="fetchStartupOrder(false); saveStartupOrderToDossier(true)" 
                 class="w-14 px-2 py-1 rounded-lg border border-slate-200 text-center font-bold font-mono text-xs focus:ring-1 focus:ring-indigo-500"
               >
               <span class="text-slate-500">mnd</span>
@@ -6209,7 +6209,7 @@
               <input 
                 type="checkbox" 
                 v-model="startupOrderIncludeHardware" 
-                @change="fetchStartupOrder" 
+                @change="fetchStartupOrder(false); saveStartupOrderToDossier(true)" 
                 class="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 cursor-pointer"
               >
               <span class="font-semibold text-xs">Inclusief Hardware &amp; Tools</span>
@@ -6226,8 +6226,18 @@
 
             <button 
               type="button" 
-              @click="fetchStartupOrder" 
-              title="Herberekenen op basis van originele ILAC-tabel" 
+              @click="saveStartupOrderToDossier(false)" 
+              :disabled="startupOrderSaving"
+              title="Aanpassingen opslaan in contractdossier" 
+              class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-xs flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+              <span>{{ startupOrderSaving ? 'Opslaan...' : (startupOrderLastSaved ? 'Opgeslagen (' + startupOrderLastSaved + ')' : 'Opslaan') }}</span>
+            </button>
+            <button 
+              type="button" 
+              @click="resetStartupOrderToCalc" 
+              title="Alle handmatige wijzigingen wissen en herberekenen uit ILAC" 
               class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-medium text-xs flex items-center gap-1 transition cursor-pointer"
             >
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
@@ -6332,6 +6342,7 @@
                       min="1" 
                       step="1" 
                       v-model.number="it.qty" 
+                      @change="onStartupItemQtyChange(it)"
                       class="w-16 px-2 py-1 text-center font-bold font-mono rounded-lg border border-slate-300 text-slate-900 focus:ring-2 focus:ring-indigo-500 shadow-2xs"
                     >
                   </td>
@@ -6409,19 +6420,89 @@
     <!-- ===================================================================== -->
     <!-- MODAL: ARTIKEL TOEVOEGEN AAN START-UP ORDER                           -->
     <!-- ===================================================================== -->
-    <div v-if="showAddStartupItemModal" class="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-150">
-        <div class="flex items-center justify-between pb-3 border-b border-slate-100">
-          <h3 class="text-sm font-bold text-slate-900">Artikel Toevoegen aan Start-up Order</h3>
-          <button @click="showAddStartupItemModal = false" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+    <div v-if="showAddStartupItemModal" class="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs print:hidden">
+      <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-100 space-y-4 animate-in fade-in zoom-in-95 duration-150 max-h-[90vh] flex flex-col">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-100 shrink-0">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900">Artikel Toevoegen aan Start-up Order</h3>
+            <p class="text-[11px] text-slate-500">Kies hardware, gereedschap of andere artikelen uit de prijslijst of voeg een vrij artikel toe.</p>
+          </div>
+          <button @click="showAddStartupItemModal = false" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
           </button>
         </div>
 
-        <div class="grid grid-cols-2 gap-3 text-xs">
+        <!-- Tabs: Prijslijst vs Vrij artikel -->
+        <div class="flex items-center gap-2 border-b border-slate-100 pb-2 shrink-0 text-xs">
+          <button
+            type="button"
+            @click="addStartupItemTab = 'pricelist'"
+            :class="addStartupItemTab === 'pricelist' ? 'bg-indigo-600 text-white font-bold shadow-2xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'"
+            class="px-3 py-1.5 rounded-lg transition cursor-pointer"
+          >
+            🔍 Kiezen uit Prijslijst ({{ priceListItems.length }})
+          </button>
+          <button
+            type="button"
+            @click="addStartupItemTab = 'custom'"
+            :class="addStartupItemTab === 'custom' ? 'bg-indigo-600 text-white font-bold shadow-2xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200 font-medium'"
+            class="px-3 py-1.5 rounded-lg transition cursor-pointer"
+          >
+            ✏️ Vrij / Eigen Artikel
+          </button>
+        </div>
+
+        <!-- Tab 1: Prijslijst kiezer -->
+        <div v-if="addStartupItemTab === 'pricelist'" class="space-y-3 overflow-y-auto flex-1 pr-1 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              v-model="startupPricelistSearch"
+              placeholder="Zoek op artikelnaam, art.nr., categorie (bv. vetspuit, pomp, grease)..."
+              class="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-slate-200 text-xs focus:ring-2 focus:ring-indigo-500"
+            >
+            <div class="flex items-center gap-1 flex-wrap">
+              <button type="button" v-for="cf in [{id:'all',lbl:'Alle'},{id:'hardware',lbl:'Hardware / Tools'},{id:'lubricants',lbl:'Smeermiddelen'},{id:'cleaners',lbl:'Reinigers'},{id:'other',lbl:'Overig'}]" :key="cf.id"
+                @click="startupPricelistCatFilter = cf.id"
+                :class="startupPricelistCatFilter === cf.id ? 'bg-indigo-100 text-indigo-800 border-indigo-300 font-bold' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'"
+                class="px-2.5 py-1 rounded-md border text-[11px] transition cursor-pointer"
+              >{{ cf.lbl }}</button>
+            </div>
+          </div>
+
+          <div class="border border-slate-200 rounded-xl max-h-52 overflow-y-auto divide-y divide-slate-100">
+            <div v-if="filteredStartupPricelist.length === 0" class="p-6 text-center text-slate-400">
+              Geen artikelen gevonden in de geladen prijslijst. Gebruik het tabblad <strong>Vrij / Eigen Artikel</strong> om manueel toe te voegen.
+            </div>
+            <button
+              type="button"
+              v-for="(pl, pIdx) in filteredStartupPricelist"
+              :key="pl.article_nr || pIdx"
+              @click="selectStartupPricelistItem(pl)"
+              :class="newStartupItemForm.article_nr && newStartupItemForm.article_nr === pl.article_nr ? 'bg-indigo-50/90 border-l-4 border-l-indigo-600' : 'hover:bg-slate-50'"
+              class="w-full text-left px-3 py-2 flex items-center justify-between gap-3 transition cursor-pointer"
+            >
+              <div class="min-w-0">
+                <div class="font-bold text-slate-800 truncate">{{ pl.article_name || pl.product_name || pl.description }}</div>
+                <div class="text-[11px] text-slate-500 flex items-center gap-2">
+                  <span class="font-mono text-slate-600">{{ pl.article_nr || '-' }}</span>
+                  <span>&bull;</span>
+                  <span>{{ pl.packaging || '1 stuk' }}</span>
+                  <span v-if="pl.category || pl.product_group">&bull; {{ pl.category || pl.product_group }}</span>
+                </div>
+              </div>
+              <div class="text-right shrink-0 font-mono font-bold text-indigo-800">
+                € {{ formatNum(pl.base_unit_price ?? pl.unit_price ?? pl.price ?? 0) }}
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Geselecteerd / Vrij artikel details -->
+        <div class="grid grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-100 shrink-0">
           <div class="col-span-2">
             <label class="block font-semibold text-slate-600 mb-0.5">Product / Omschrijving *</label>
-            <input type="text" v-model="newStartupItemForm.product" placeholder="Bv. Fin Grease MP 2 / Ontvetter aerosol" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-bold">
+            <input type="text" v-model="newStartupItemForm.product" placeholder="Bv. Interflon G-Coupler / Vetspuit / Ontvetter" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-bold">
           </div>
           <div>
             <label class="block font-semibold text-slate-600 mb-0.5">Artikelnummer</label>
@@ -6429,16 +6510,16 @@
           </div>
           <div>
             <label class="block font-semibold text-slate-600 mb-0.5">Categorie</label>
-            <select v-model="newStartupItemForm.category" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200">
+            <select v-model="newStartupItemForm.category" @change="newStartupItemForm.item_type = (newStartupItemForm.category.includes('Hardware') ? 'Hardware' : (newStartupItemForm.category === 'Reinigers' ? 'Reiniger' : (newStartupItemForm.category === 'Smeermiddelen' ? 'Smeermiddel' : 'Handmatig')))" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200">
+              <option value="Hardware / Gereedschap">Hardware / Gereedschap</option>
               <option value="Smeermiddelen">Smeermiddelen</option>
               <option value="Reinigers">Reinigers</option>
-              <option value="Hardware">Hardware / Tools</option>
               <option value="Overig">Overig</option>
             </select>
           </div>
           <div>
-            <label class="block font-semibold text-slate-600 mb-0.5">Verpakking</label>
-            <input type="text" v-model="newStartupItemForm.packaging" placeholder="Bv. 1 x 400 g patroon" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200">
+            <label class="block font-semibold text-slate-600 mb-0.5">Verpakking / Eenheid</label>
+            <input type="text" v-model="newStartupItemForm.packaging" placeholder="Bv. 1 stuk / 1 x 400 g" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200">
           </div>
           <div>
             <label class="block font-semibold text-slate-600 mb-0.5">Aantal Units *</label>
@@ -6452,21 +6533,101 @@
             <label class="block font-semibold text-slate-600 mb-0.5">Inkoopprijs (€ / unit)</label>
             <input type="number" step="0.01" v-model.number="newStartupItemForm.purchase_unit" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono">
           </div>
+          <div class="col-span-2">
+            <label class="block font-semibold text-slate-600 mb-0.5">Opmerking (optioneel)</label>
+            <input type="text" v-model="newStartupItemForm.notes" placeholder="Bv. Extra vetspuit voor afdeling verpakking" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200">
+          </div>
         </div>
 
-        <div class="flex justify-end gap-2 pt-3 border-t border-slate-100">
-          <button @click="showAddStartupItemModal = false" class="px-3 py-1.5 rounded-lg text-slate-500 text-xs">Annuleren</button>
-          <button @click="submitAddStartupItem" class="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs">Toevoegen aan Order</button>
+        <div class="flex justify-end gap-2 pt-3 border-t border-slate-100 shrink-0">
+          <button @click="showAddStartupItemModal = false" class="px-3 py-1.5 rounded-lg text-slate-500 text-xs cursor-pointer">Annuleren</button>
+          <button @click="submitAddStartupItem" class="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs cursor-pointer">Toevoegen aan Order</button>
         </div>
       </div>
     </div>
 
+    <!-- ===================================================================== -->
+    <!-- PRINT VIEW: START-UP ORDER PDF (KLANTGERICHT, CLOUD & LOKAAL)         -->
+    <!-- ===================================================================== -->
+    <div id="startup-order-print-area" v-if="printMode === 'startup_order'" class="hidden print:block p-6 bg-white text-slate-900 max-w-4xl mx-auto">
+      <div class="flex items-start justify-between border-b-2 border-slate-900 pb-4 mb-5">
+        <div>
+          <div class="text-[11px] font-bold uppercase tracking-widest text-indigo-700">Interflon L.A.A.S. &bull; Start-up Order</div>
+          <h1 class="text-2xl font-extrabold text-slate-900 mt-0.5">START-UP ORDER / BESTELOVERZICHT</h1>
+          <p class="text-xs text-slate-600 mt-1">
+            <strong>Klant:</strong> {{ startupOrderContract.customer }} &nbsp;|&nbsp;
+            <strong>Afdeling:</strong> {{ startupOrderContract.department || '-' }} &nbsp;|&nbsp;
+            <strong>Contract:</strong> {{ startupOrderContract.contract_name }}
+          </p>
+        </div>
+        <div class="text-right text-xs text-slate-600">
+          <div><strong>Datum:</strong> {{ new Date().toLocaleDateString('nl-NL') }}</div>
+          <div><strong>Bufferperiode:</strong> {{ startupOrderMonths }} Maanden</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-3 mb-5 bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs">
+        <div>
+          <div class="text-slate-500 text-[10px] uppercase font-bold">Aantal Artikelen</div>
+          <div class="text-base font-extrabold text-slate-900">{{ startupOrderSummary.total_items }}</div>
+        </div>
+        <div>
+          <div class="text-slate-500 text-[10px] uppercase font-bold">Totaal Besteleenheden</div>
+          <div class="text-base font-extrabold text-indigo-700">{{ startupOrderSummary.total_units }} units</div>
+        </div>
+        <div class="text-right">
+          <div class="text-slate-500 text-[10px] uppercase font-bold">Totaalbedrag (excl. BTW)</div>
+          <div class="text-base font-extrabold text-emerald-700">€ {{ formatNum(startupOrderSummary.total_sales) }}</div>
+        </div>
+      </div>
+
+      <table class="w-full text-left border-collapse text-[11px] border border-slate-300">
+        <thead class="bg-slate-900 text-white">
+          <tr>
+            <th class="py-2 px-2">#</th>
+            <th class="py-2 px-2">Type</th>
+            <th class="py-2 px-2">Art. Nr.</th>
+            <th class="py-2 px-2">Omschrijving / Product</th>
+            <th class="py-2 px-2">Categorie</th>
+            <th class="py-2 px-2">Verpakking</th>
+            <th class="py-2 px-2 text-center">Aantal</th>
+            <th class="py-2 px-2 text-right">Netto St (€)</th>
+            <th class="py-2 px-2 text-right">Totaal (€)</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-200">
+          <tr v-for="(it, idx) in startupOrderItems" :key="idx">
+            <td class="py-1.5 px-2 text-slate-500">{{ idx + 1 }}</td>
+            <td class="py-1.5 px-2 font-semibold">{{ it.item_type }}</td>
+            <td class="py-1.5 px-2 font-mono">{{ it.article_nr || '-' }}</td>
+            <td class="py-1.5 px-2 font-bold text-slate-900">{{ it.product || it.product_name || it.description }}</td>
+            <td class="py-1.5 px-2 text-slate-600">{{ it.category }}</td>
+            <td class="py-1.5 px-2">{{ it.packaging || 'stuks' }}</td>
+            <td class="py-1.5 px-2 text-center font-bold font-mono">{{ it.qty }}</td>
+            <td class="py-1.5 px-2 text-right font-mono">€ {{ formatNum(it.net_unit_price) }}</td>
+            <td class="py-1.5 px-2 text-right font-mono font-bold">€ {{ formatNum((it.qty || 0) * (it.net_unit_price || 0)) }}</td>
+          </tr>
+        </tbody>
+        <tfoot>
+          <tr class="bg-emerald-50 font-bold border-t-2 border-slate-900">
+            <td colspan="6" class="py-2 px-2 text-right uppercase">Totaal Start-up Order (excl. BTW):</td>
+            <td class="py-2 px-2 text-center font-mono">{{ startupOrderSummary.total_units }}</td>
+            <td class="py-2 px-2"></td>
+            <td class="py-2 px-2 text-right font-mono text-emerald-800">€ {{ formatNum(startupOrderSummary.total_sales) }}</td>
+          </tr>
+        </tfoot>
+      </table>
+
+      <p class="text-[10px] text-slate-500 italic mt-4">
+        Dit Start-up Order voorziet in de initiële opstartlevering inclusief geselecteerde hardware en eventuele extra artikelen. Geleverde goederen binnen L.A.A.S. worden verwerkt conform de contractafspraken.
+      </p>
+    </div>
 
 {% endraw %}
   </template>
 </div>
 
 <!-- Vue App Logic Script -->
-<script src="/static/js/app.js?v=20261207_01"></script>
+<script src="/static/js/app.js?v=20261208_01"></script>
 </body>
 </html>

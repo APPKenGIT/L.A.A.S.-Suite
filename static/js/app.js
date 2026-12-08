@@ -8104,112 +8104,215 @@ const app = createApp({
     // =========================================================================
 
     const showStartupOrderModal = ref(false);
-
     const startupOrderLoading = ref(false);
-
+    const startupOrderSaving = ref(false);
+    const startupOrderLastSaved = ref('');
     const startupOrderContract = ref({ customer: '', department: '', contract_name: '', is_active: false });
-
     const startupOrderMonths = ref(3);
-
     const startupOrderIncludeHardware = ref(true);
-
     const startupOrderItems = ref([]);
-
+    const startupOrderCustomConfig = ref({ manual_items: [], qty_overrides: {}, removed_keys: [] });
     const showAddStartupItemModal = ref(false);
-
+    const addStartupItemTab = ref('pricelist'); // 'pricelist' | 'custom'
+    const startupPricelistSearch = ref('');
+    const startupPricelistCatFilter = ref('all'); // 'all' | 'hardware' | 'lubricants' | 'cleaners' | 'other'
     const newStartupItemForm = ref({
-
       product: '',
-
       article_nr: '',
-
-      category: 'Smeermiddelen',
-
-      packaging: '1 x 400 ml aerosol',
-
+      category: 'Hardware / Gereedschap',
+      packaging: '1 stuk',
       qty: 1,
-
       net_unit_price: 0,
-
       purchase_unit: 0,
+      item_type: 'Hardware',
+      notes: ''
+    });
 
-      item_type: 'Handmatig'
+    const _classifyStartupItemType = (categoryStr, itemName = '') => {
+      const s = `${categoryStr || ''} ${itemName || ''}`.toLowerCase();
+      if (s.includes('hardware') || s.includes('gereedschap') || s.includes('tool') || s.includes('pomp') || s.includes('pump') || s.includes('vetspuit') || s.includes('gun') || s.includes('accessories') || s.includes('toebehoren') || s.includes('equipment')) {
+        return 'Hardware';
+      }
+      if (s.includes('cleaner') || s.includes('reinig') || s.includes('ontvet') || s.includes('degreaser')) {
+        return 'Reiniger';
+      }
+      if (s.includes('smeermiddel') || s.includes('grease') || s.includes('vet') || s.includes('olie') || s.includes('oil') || s.includes('lube') || s.includes('aerosol') || s.includes('fin ') || s.includes('food ') || s.includes('micpol')) {
+        return 'Smeermiddel';
+      }
+      return 'Handmatig';
+    };
 
+    const _getStartupItemKey = (it) => {
+      const art = String(it?.article_nr || '').trim();
+      if (art && art !== '-') return `art:${art}`;
+      const prod = String(it?.product || it?.product_name || it?.description || '').trim().toLowerCase();
+      const pack = String(it?.packaging || '').trim().toLowerCase();
+      return `prod:${prod}|${pack}`;
+    };
+
+    const _normalizeStartupItem = (it) => {
+      const qty = Math.max(1, parseInt(it?.qty, 10) || 1);
+      const netPrice = parseFloat(it?.net_unit_price) || 0;
+      const purchPrice = parseFloat(it?.purchase_unit) || 0;
+      const prodName = it?.product || it?.product_name || it?.description || '';
+      const desc = it?.description || prodName;
+      const lineTotal = Math.round(qty * netPrice * 100) / 100;
+      const totalPurch = Math.round(qty * purchPrice * 100) / 100;
+      return {
+        ...it,
+        product: prodName,
+        product_name: prodName,
+        description: desc,
+        article_nr: it?.article_nr || '-',
+        category: it?.category || 'Overig',
+        packaging: it?.packaging || 'stuks',
+        qty,
+        net_unit_price: netPrice,
+        purchase_unit: purchPrice,
+        line_total: lineTotal,
+        total_sales: lineTotal,
+        total_purchase: totalPurch
+      };
+    };
+
+    const filteredStartupPricelist = computed(() => {
+      const items = priceListItems.value || [];
+      const q = (startupPricelistSearch.value || '').trim().toLowerCase();
+      const cf = startupPricelistCatFilter.value || 'all';
+      const out = [];
+      for (const it of items) {
+        const name = String(it.article_name || it.product_name || it.description || '').toLowerCase();
+        const art = String(it.article_nr || '').toLowerCase();
+        const cat = String(it.category || it.product_group || '').toLowerCase();
+        const pack = String(it.packaging || '').toLowerCase();
+        if (q && !name.includes(q) && !art.includes(q) && !cat.includes(q) && !pack.includes(q)) continue;
+        if (cf !== 'all') {
+          const t = _classifyStartupItemType(cat, name);
+          if (cf === 'hardware' && t !== 'Hardware') continue;
+          if (cf === 'lubricants' && t !== 'Smeermiddel') continue;
+          if (cf === 'cleaners' && t !== 'Reiniger') continue;
+          if (cf === 'other' && (t === 'Hardware' || t === 'Smeermiddel' || t === 'Reiniger')) continue;
+        }
+        out.push(it);
+        if (out.length >= 60) break;
+      }
+      return out;
     });
 
     const startupOrderSummary = computed(() => {
-
       let totalItems = startupOrderItems.value.length;
-
       let totalUnits = 0;
-
       let totalSales = 0;
-
       let totalPurchase = 0;
-
       for (const it of startupOrderItems.value) {
-
         const q = parseFloat(it.qty) || 0;
-
         const s = parseFloat(it.net_unit_price) || 0;
-
         const p = parseFloat(it.purchase_unit) || 0;
-
         totalUnits += q;
-
         totalSales += q * s;
-
         totalPurchase += q * p;
-
       }
-
       const marginEur = totalSales - totalPurchase;
-
       const marginPct = totalSales > 0 ? (marginEur / totalSales) * 100 : 0;
-
       return {
-
         total_items: totalItems,
-
         total_units: Math.round(totalUnits),
-
         total_sales: Math.round(totalSales * 100) / 100,
-
         total_purchase: Math.round(totalPurchase * 100) / 100,
-
         margin_eur: Math.round(marginEur * 100) / 100,
-
         margin_pct: Math.round(marginPct * 10) / 10
-
       };
-
     });
 
-    const openStartupOrderModal = async (customer, department, contract_name, contractObj = null) => {
-
-      startupOrderContract.value = {
-
-        customer,
-
-        department,
-
-        contract_name,
-
-        is_active: !!(contractObj && (contractObj.is_active || contractObj.status === 'Actief'))
-
-      };
-
-      startupOrderMonths.value = 3;
-
-      startupOrderIncludeHardware.value = true;
-
-      showStartupOrderModal.value = true;
-
-      await fetchStartupOrder();
-
+    const _applyCustomConfigToOrderItems = (baseItems, customCfg) => {
+      const cfg = customCfg || { manual_items: [], qty_overrides: {}, removed_keys: [] };
+      const removedSet = new Set(cfg.removed_keys || []);
+      const overrides = cfg.qty_overrides || {};
+      const result = [];
+      for (const raw of (baseItems || [])) {
+        const item = _normalizeStartupItem(raw);
+        const key = _getStartupItemKey(item);
+        if (removedSet.has(key)) continue;
+        if (overrides[key] !== undefined && overrides[key] !== null) {
+          item.qty = Math.max(1, parseInt(overrides[key], 10) || 1);
+          item.line_total = Math.round(item.qty * item.net_unit_price * 100) / 100;
+          item.total_sales = item.line_total;
+          item.total_purchase = Math.round(item.qty * item.purchase_unit * 100) / 100;
+        }
+        result.push({ ...item, is_manual: false });
+      }
+      for (const mRaw of (cfg.manual_items || [])) {
+        result.push({ ..._normalizeStartupItem(mRaw), is_manual: true });
+      }
+      return result;
     };
 
-    const fetchStartupOrder = async () => {
+    const saveStartupOrderToDossier = async (silent = true) => {
+      if (!startupOrderContract.value.customer || !startupOrderContract.value.contract_name) return;
+      startupOrderSaving.value = true;
+      const payload = {
+        months: startupOrderMonths.value,
+        include_hardware: startupOrderIncludeHardware.value,
+        manual_items: (startupOrderCustomConfig.value.manual_items || []).map(it => _normalizeStartupItem(it)),
+        qty_overrides: startupOrderCustomConfig.value.qty_overrides || {},
+        removed_keys: startupOrderCustomConfig.value.removed_keys || []
+      };
+      try {
+        if (isCloudMode) {
+          const docId = `${startupOrderContract.value.customer}__${startupOrderContract.value.department}__${startupOrderContract.value.contract_name}`.replace(/[\/\s]/g, '_');
+          const docData = await CloudDB.getDoc('dossiers', docId);
+          if (docData) {
+            let dJson = {};
+            if (docData.dossier_json) {
+              try { dJson = JSON.parse(docData.dossier_json); } catch (e) { dJson = docData; }
+            } else {
+              dJson = docData;
+            }
+            dJson.startup_order_custom = { ...payload, updated_at: new Date().toISOString() };
+            await CloudDB.updateDoc('dossiers', docId, { dossier_json: JSON.stringify(dJson) });
+            startupOrderLastSaved.value = new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' });
+          }
+        } else {
+          const cust = encodeURIComponent(startupOrderContract.value.customer);
+          const dept = encodeURIComponent(startupOrderContract.value.department || '-');
+          const con = encodeURIComponent(startupOrderContract.value.contract_name);
+          const res = await fetch(`/api/contract/${cust}/${dept}/${con}/startup-order/save`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (res.ok) {
+            startupOrderLastSaved.value = new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' });
+          } else if (!silent) {
+            alert('Fout bij opslaan van Start-up Order in het contractdossier.');
+          }
+        }
+        if (!silent) {
+          alert('Start-up Order aanpassingen opgeslagen in het contractdossier.');
+        }
+      } catch (err) {
+        console.error('Fout bij opslaan start-up order:', err);
+        if (!silent) alert('Fout bij opslaan van Start-up Order: ' + err.message);
+      } finally {
+        startupOrderSaving.value = false;
+      }
+    };
+
+    const openStartupOrderModal = async (customer, department, contract_name, contractObj = null) => {
+      startupOrderContract.value = {
+        customer,
+        department,
+        contract_name,
+        is_active: !!(contractObj && (contractObj.is_active || contractObj.status === 'Actief'))
+      };
+      startupOrderMonths.value = 3;
+      startupOrderIncludeHardware.value = true;
+      startupOrderLastSaved.value = '';
+      showStartupOrderModal.value = true;
+      await fetchStartupOrder(true);
+    };
+
+    const fetchStartupOrder = async (applySavedPrefs = false) => {
       if (!startupOrderContract.value.customer || !startupOrderContract.value.contract_name) return;
       startupOrderLoading.value = true;
       if (isCloudMode) {
@@ -8223,6 +8326,18 @@ const app = createApp({
             } else {
               dJson = docData;
             }
+            const savedCfg = dJson.startup_order_custom || {};
+            if (applySavedPrefs && savedCfg.months) {
+              startupOrderMonths.value = parseInt(savedCfg.months, 10) || 3;
+            }
+            if (applySavedPrefs && savedCfg.include_hardware !== undefined) {
+              startupOrderIncludeHardware.value = !!savedCfg.include_hardware;
+            }
+            startupOrderCustomConfig.value = {
+              manual_items: Array.isArray(savedCfg.manual_items) ? savedCfg.manual_items : [],
+              qty_overrides: savedCfg.qty_overrides || {},
+              removed_keys: Array.isArray(savedCfg.removed_keys) ? savedCfg.removed_keys : []
+            };
             const ilac = dJson.ilac_calculation || {};
             const agg = ilac.aggregated_products || [];
             const durationYears = dJson.settings?.duration_years || 3;
@@ -8234,23 +8349,46 @@ const app = createApp({
               const stoQty = Math.max(1, Math.ceil(annualPacks * fraction));
               const price = parseFloat(p.net_unit_price || p.price_per_unit || p.base_unit_price || 0);
               const cost = parseFloat(p.cost_price || p.purchase_unit || (price * 0.45));
+              const prodName = p.product_name || p.product || p.article_name || '';
               items.push({
                 item_type: (p.category && p.category.toLowerCase().includes('cleaner')) ? 'Reiniger' : 'Smeermiddel',
                 article_nr: p.article_nr || '-',
-                product: p.product_name || p.product || p.article_name || '',
-                description: p.packaging ? `${p.product_name || p.product || ''} (${p.packaging})` : (p.product_name || p.product || ''),
+                product: prodName,
+                product_name: prodName,
+                description: p.packaging ? `${prodName} (${p.packaging})` : prodName,
                 category: p.category || 'Smeermiddelen',
                 packaging: p.packaging || 'stuks',
                 required_volume_formatted: p.annual_volume_display || p.contract_volume_display || '-',
                 qty: stoQty,
                 net_unit_price: price,
                 purchase_unit: cost,
-                total_sales: Math.round(stoQty * price * 100) / 100,
-                total_purchase: Math.round(stoQty * cost * 100) / 100,
                 notes: 'Gecalculeerd op basis van ILAC opstartbehoefte'
               });
             }
-            startupOrderItems.value = items;
+            if (startupOrderIncludeHardware.value) {
+              const matGroups = ilac.material_groups || dJson.material_groups || [];
+              for (const mg of matGroups) {
+                const hwQty = Math.max(1, parseInt(mg.qty || mg.units || 1, 10));
+                const hwPrice = parseFloat(mg.net_unit_price || mg.unit_price || mg.price || 0);
+                const hwCost = parseFloat(mg.purchase_unit || mg.cost_price || (hwPrice * 0.5));
+                const hwName = mg.name || mg.product_name || mg.description || 'Hardware';
+                items.push({
+                  item_type: 'Hardware',
+                  article_nr: mg.article_nr || '-',
+                  product: hwName,
+                  product_name: hwName,
+                  description: hwName,
+                  category: mg.category || 'Hardware / Gereedschap',
+                  packaging: mg.packaging || '1 stuk',
+                  required_volume_formatted: `${hwQty} st`,
+                  qty: hwQty,
+                  net_unit_price: hwPrice,
+                  purchase_unit: hwCost,
+                  notes: 'Hardware uit Fase 2 materiaalgroepen'
+                });
+              }
+            }
+            startupOrderItems.value = _applyCustomConfigToOrderItems(items, startupOrderCustomConfig.value);
             startupOrderLoading.value = false;
             return;
           } else {
@@ -8269,10 +8407,32 @@ const app = createApp({
         const cust = encodeURIComponent(startupOrderContract.value.customer);
         const dept = encodeURIComponent(startupOrderContract.value.department || '-');
         const con = encodeURIComponent(startupOrderContract.value.contract_name);
-        const res = await fetch(`/api/contract/${cust}/${dept}/${con}/startup-order?months=${startupOrderMonths.value}`);
+        const res = await fetch(`/api/contract/${cust}/${dept}/${con}/startup-order?months=${startupOrderMonths.value}&include_hardware=${startupOrderIncludeHardware.value}`);
         if (res.ok) {
           const data = await res.json();
-          startupOrderItems.value = data.items || [];
+          const savedCfg = data.custom_config || {};
+          if (applySavedPrefs && savedCfg.months && savedCfg.months !== startupOrderMonths.value) {
+            startupOrderMonths.value = parseInt(savedCfg.months, 10) || 3;
+            const res2 = await fetch(`/api/contract/${cust}/${dept}/${con}/startup-order?months=${startupOrderMonths.value}&include_hardware=${startupOrderIncludeHardware.value}`);
+            if (res2.ok) {
+              const data2 = await res2.json();
+              startupOrderCustomConfig.value = {
+                manual_items: Array.isArray(savedCfg.manual_items) ? savedCfg.manual_items : [],
+                qty_overrides: savedCfg.qty_overrides || {},
+                removed_keys: Array.isArray(savedCfg.removed_keys) ? savedCfg.removed_keys : []
+              };
+              const base2 = (data2.order && data2.order.items) ? data2.order.items : (data2.items || []);
+              startupOrderItems.value = _applyCustomConfigToOrderItems(base2, startupOrderCustomConfig.value);
+              return;
+            }
+          }
+          startupOrderCustomConfig.value = {
+            manual_items: Array.isArray(savedCfg.manual_items) ? savedCfg.manual_items : [],
+            qty_overrides: savedCfg.qty_overrides || {},
+            removed_keys: Array.isArray(savedCfg.removed_keys) ? savedCfg.removed_keys : []
+          };
+          const baseItems = (data.order && data.order.items) ? data.order.items : (data.items || []);
+          startupOrderItems.value = _applyCustomConfigToOrderItems(baseItems, startupOrderCustomConfig.value);
         } else {
           alert('Fout bij berekenen van start-up order.');
         }
@@ -8286,55 +8446,131 @@ const app = createApp({
 
     const updateStartupOrderMonths = async (m) => {
       startupOrderMonths.value = m;
-      await fetchStartupOrder();
+      await fetchStartupOrder(false);
+      await saveStartupOrderToDossier(true);
     };
 
-    const removeStartupOrderItem = (idx) => {
+    const onStartupItemQtyChange = async (it) => {
+      it.qty = Math.max(1, parseInt(it.qty, 10) || 1);
+      it.line_total = Math.round(it.qty * (parseFloat(it.net_unit_price) || 0) * 100) / 100;
+      it.total_sales = it.line_total;
+      it.total_purchase = Math.round(it.qty * (parseFloat(it.purchase_unit) || 0) * 100) / 100;
+      if (it.is_manual) {
+        startupOrderCustomConfig.value.manual_items = startupOrderItems.value.filter(x => x.is_manual);
+      } else {
+        const key = _getStartupItemKey(it);
+        startupOrderCustomConfig.value.qty_overrides = {
+          ...(startupOrderCustomConfig.value.qty_overrides || {}),
+          [key]: it.qty
+        };
+      }
+      await saveStartupOrderToDossier(true);
+    };
+
+    const removeStartupOrderItem = async (idx) => {
+      const target = startupOrderItems.value[idx];
       startupOrderItems.value.splice(idx, 1);
+      if (target) {
+        if (target.is_manual) {
+          startupOrderCustomConfig.value.manual_items = startupOrderItems.value.filter(x => x.is_manual);
+        } else {
+          const key = _getStartupItemKey(target);
+          const removed = new Set(startupOrderCustomConfig.value.removed_keys || []);
+          removed.add(key);
+          startupOrderCustomConfig.value.removed_keys = Array.from(removed);
+        }
+        await saveStartupOrderToDossier(true);
+      }
+    };
+
+    const resetStartupOrderToCalc = async () => {
+      if (!confirm('Alle handmatig toegevoegde artikelen en aangepaste aantallen wissen en terugkeren naar de basiscalculatie?')) return;
+      startupOrderCustomConfig.value = { manual_items: [], qty_overrides: {}, removed_keys: [] };
+      await saveStartupOrderToDossier(true);
+      await fetchStartupOrder(false);
     };
 
     const openAddStartupItemModal = () => {
+      addStartupItemTab.value = (priceListItems.value && priceListItems.value.length > 0) ? 'pricelist' : 'custom';
+      startupPricelistSearch.value = '';
+      startupPricelistCatFilter.value = 'all';
       newStartupItemForm.value = {
         product: '',
         article_nr: '',
-        category: 'Smeermiddelen',
-        packaging: '1 x eenheid',
+        category: 'Hardware / Gereedschap',
+        packaging: '1 stuk',
         qty: 1,
         net_unit_price: 0,
         purchase_unit: 0,
-        item_type: 'Handmatig'
+        item_type: 'Hardware',
+        notes: ''
       };
       showAddStartupItemModal.value = true;
     };
 
-    const submitAddStartupItem = () => {
+    const selectStartupPricelistItem = (plItem) => {
+      if (!plItem) return;
+      const basePrice = parseFloat(plItem.base_unit_price ?? plItem.unit_price ?? plItem.price ?? 0) || 0;
+      const discPct = parseFloat(dossier.value?.settings?.global_discount_pct || 0) || 0;
+      const netPrice = Math.round(basePrice * (1 - discPct / 100) * 100) / 100;
+      const purchPrice = parseFloat(plItem.purchase_unit ?? plItem.cost_price ?? (basePrice * 0.45)) || 0;
+      const prodName = plItem.article_name || plItem.product_name || plItem.description || '';
+      const cat = plItem.category || plItem.product_group || 'Hardware / Gereedschap';
+      const detectedType = _classifyStartupItemType(cat, prodName);
+      newStartupItemForm.value = {
+        product: prodName,
+        article_nr: plItem.article_nr || '',
+        category: cat,
+        packaging: plItem.packaging || '1 stuk',
+        qty: Math.max(1, parseInt(newStartupItemForm.value.qty, 10) || 1),
+        net_unit_price: netPrice,
+        purchase_unit: Math.round(purchPrice * 100) / 100,
+        item_type: detectedType,
+        notes: 'Toegevoegd uit prijslijst'
+      };
+    };
+
+    const submitAddStartupItem = async () => {
       if (!newStartupItemForm.value.product) {
         alert('Vul a.u.b. een productnaam of omschrijving in.');
         return;
       }
-      const qty = parseInt(newStartupItemForm.value.qty, 10) || 1;
+      const qty = Math.max(1, parseInt(newStartupItemForm.value.qty, 10) || 1);
       const net_unit_price = parseFloat(newStartupItemForm.value.net_unit_price) || 0;
       const purchase_unit = parseFloat(newStartupItemForm.value.purchase_unit) || 0;
-      startupOrderItems.value.push({
-        item_type: newStartupItemForm.value.item_type || 'Handmatig',
-        article_nr: newStartupItemForm.value.article_nr || '',
+      const cat = newStartupItemForm.value.category || 'Overig';
+      const itemType = newStartupItemForm.value.item_type || _classifyStartupItemType(cat, newStartupItemForm.value.product);
+      const lineTotal = Math.round(qty * net_unit_price * 100) / 100;
+      const newItem = {
+        item_type: itemType,
+        article_nr: newStartupItemForm.value.article_nr || '-',
         product: newStartupItemForm.value.product,
+        product_name: newStartupItemForm.value.product,
         description: newStartupItemForm.value.product,
-        category: newStartupItemForm.value.category || 'Overig',
-        packaging: newStartupItemForm.value.packaging || '1 x eenheid',
+        category: cat,
+        packaging: newStartupItemForm.value.packaging || '1 stuk',
         required_volume_formatted: '-',
-        qty: qty,
-        net_unit_price: net_unit_price,
-        purchase_unit: purchase_unit,
-        total_sales: Math.round(qty * net_unit_price * 100) / 100,
+        qty,
+        net_unit_price,
+        purchase_unit,
+        line_total: lineTotal,
+        total_sales: lineTotal,
         total_purchase: Math.round(qty * purchase_unit * 100) / 100,
-        notes: 'Handmatig toegevoegd'
-      });
+        notes: newStartupItemForm.value.notes || 'Handmatig toegevoegd',
+        is_manual: true
+      };
+      startupOrderItems.value.push(newItem);
+      startupOrderCustomConfig.value.manual_items = [
+        ...(startupOrderCustomConfig.value.manual_items || []),
+        newItem
+      ];
       showAddStartupItemModal.value = false;
+      await saveStartupOrderToDossier(true);
     };
 
     const exportStartupOrderExcel = async () => {
       if (!startupOrderContract.value.customer || !startupOrderContract.value.contract_name) return;
+      const normItems = startupOrderItems.value.map(it => _normalizeStartupItem(it));
       if (isCloudMode && typeof XLSX !== 'undefined') {
         try {
           const rows = [
@@ -8345,22 +8581,23 @@ const app = createApp({
             ['Bufferperiode', `${startupOrderMonths.value} Maanden`],
             ['Datum', new Date().toLocaleDateString('nl-NL')],
             [],
-            ['#', 'Art. Nr', 'Omschrijving', 'Categorie', 'Verpakking', 'Aantal', 'Netto Prijs (EUR)', 'Totaal Verkoop (EUR)']
+            ['#', 'Type', 'Art. Nr', 'Omschrijving / Product', 'Categorie', 'Verpakking', 'Aantal Units', 'Netto Prijs (EUR)', 'Totaal Bedrag (EUR)']
           ];
-          startupOrderItems.value.forEach((it, idx) => {
+          normItems.forEach((it, idx) => {
             rows.push([
               idx + 1,
+              it.item_type || 'Overig',
               it.article_nr || '-',
               it.description || it.product || '',
               it.category || '',
-              it.packaging || '',
+              it.packaging || 'stuks',
               it.qty || 1,
               it.net_unit_price || 0,
-              it.total_sales || 0
+              it.line_total || 0
             ]);
           });
           rows.push([]);
-          rows.push(['', '', 'TOTAAL', '', '', startupOrderSummary.value.total_units, '', startupOrderSummary.value.total_sales]);
+          rows.push(['', '', '', 'TOTAAL EXCL. BTW', '', '', startupOrderSummary.value.total_units, '', startupOrderSummary.value.total_sales]);
           const ws = XLSX.utils.aoa_to_sheet(rows);
           const wb = XLSX.utils.book_new();
           XLSX.utils.book_append_sheet(wb, ws, 'Start-up Order');
@@ -8372,7 +8609,7 @@ const app = createApp({
       }
       try {
         const cust = encodeURIComponent(startupOrderContract.value.customer);
-        const dept = encodeURIComponent(startupOrderContract.value.department);
+        const dept = encodeURIComponent(startupOrderContract.value.department || '-');
         const con = encodeURIComponent(startupOrderContract.value.contract_name);
         const payload = {
           customer: startupOrderContract.value.customer,
@@ -8380,7 +8617,7 @@ const app = createApp({
           contract_name: startupOrderContract.value.contract_name,
           months: startupOrderMonths.value,
           include_hardware: startupOrderIncludeHardware.value,
-          items: startupOrderItems.value,
+          items: normItems,
           summary: startupOrderSummary.value
         };
         const res = await fetch(`/api/contract/${cust}/${dept}/${con}/startup-order/export/excel`, {
@@ -8407,80 +8644,67 @@ const app = createApp({
       }
     };
 
-    const exportStartupOrderPdf = async () => {
-
-      if (!startupOrderContract.value.customer || !startupOrderContract.value.contract_name) return;
-
-      try {
-
-        const cust = encodeURIComponent(startupOrderContract.value.customer);
-
-        const dept = encodeURIComponent(startupOrderContract.value.department);
-
-        const con = encodeURIComponent(startupOrderContract.value.contract_name);
-
-        const payload = {
-
-          customer: startupOrderContract.value.customer,
-
-          department: startupOrderContract.value.department,
-
-          contract_name: startupOrderContract.value.contract_name,
-
-          months: startupOrderMonths.value,
-
-          include_hardware: startupOrderIncludeHardware.value,
-
-          items: startupOrderItems.value,
-
-          summary: startupOrderSummary.value
-
+    const _triggerClientStartupOrderPdfPrint = () => {
+      printMode.value = 'startup_order';
+      nextTick(() => {
+        const restoreMode = () => {
+          printMode.value = 'proposal';
+          window.removeEventListener('afterprint', restoreMode);
         };
+        window.addEventListener('afterprint', restoreMode);
+        setTimeout(() => {
+          window.print();
+          setTimeout(() => {
+            if (printMode.value === 'startup_order') {
+              printMode.value = 'proposal';
+            }
+          }, 1500);
+        }, 200);
+      });
+    };
 
-        const res = await fetch(`/api/contract/${cust}/${dept}/${con}/startup-order/export/pdf`, {
-
-          method: 'POST',
-
-          headers: { 'Content-Type': 'application/json' },
-
-          body: JSON.stringify(payload)
-
-        });
-
-        if (res.ok) {
-
-          const blob = await res.blob();
-
-          const url = window.URL.createObjectURL(blob);
-
-          const a = document.createElement('a');
-
-          a.href = url;
-
-          a.download = `Startup_Order_${startupOrderContract.value.customer}_${startupOrderContract.value.contract_name}.pdf`.replace(/\s+/g, '_');
-
-          document.body.appendChild(a);
-
-          a.click();
-
-          a.remove();
-
-          window.URL.revokeObjectURL(url);
-
-        } else {
-
-          alert('Fout bij exporteren naar PDF.');
-
-        }
-
-      } catch (err) {
-
-        console.error('Fout bij exporteren PDF:', err);
-
-        alert('Fout bij exporteren naar PDF.');
-
+    const exportStartupOrderPdf = async () => {
+      if (!startupOrderContract.value.customer || !startupOrderContract.value.contract_name) return;
+      if (isCloudMode) {
+        _triggerClientStartupOrderPdfPrint();
+        return;
       }
-
+      const normItems = startupOrderItems.value.map(it => _normalizeStartupItem(it));
+      try {
+        const cust = encodeURIComponent(startupOrderContract.value.customer);
+        const dept = encodeURIComponent(startupOrderContract.value.department || '-');
+        const con = encodeURIComponent(startupOrderContract.value.contract_name);
+        const payload = {
+          customer: startupOrderContract.value.customer,
+          department: startupOrderContract.value.department,
+          contract_name: startupOrderContract.value.contract_name,
+          months: startupOrderMonths.value,
+          include_hardware: startupOrderIncludeHardware.value,
+          items: normItems,
+          summary: startupOrderSummary.value
+        };
+        const res = await fetch(`/api/contract/${cust}/${dept}/${con}/startup-order/export/pdf`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          const blob = await res.blob();
+          const url = window.URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `Startup_Order_${startupOrderContract.value.customer}_${startupOrderContract.value.contract_name}.pdf`.replace(/\s+/g, '_');
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.URL.revokeObjectURL(url);
+        } else {
+          _triggerClientStartupOrderPdfPrint();
+        }
+      } catch (err) {
+        console.error('Fout bij exporteren PDF, fallback naar browser print:', err);
+        _triggerClientStartupOrderPdfPrint();
+      }
     };
 
     const applyStartupOrderToDeliveries = async () => {
@@ -8691,6 +8915,16 @@ const app = createApp({
       // Start-up Order Module
 
       showStartupOrderModal,
+      startupOrderSaving,
+      startupOrderLastSaved,
+      addStartupItemTab,
+      startupPricelistSearch,
+      startupPricelistCatFilter,
+      filteredStartupPricelist,
+      selectStartupPricelistItem,
+      saveStartupOrderToDossier,
+      onStartupItemQtyChange,
+      resetStartupOrderToCalc,
 
       startupOrderLoading,
 
