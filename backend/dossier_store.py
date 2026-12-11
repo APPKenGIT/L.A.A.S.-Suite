@@ -23,8 +23,8 @@ else:
 DOSSIERS_ROOT = os.path.join(BASE_DIR, "dossiers")
 EXPORTS_ROOT = os.path.join(BASE_DIR, "exports")
 TEMPLATES_ROOT = os.path.join(BASE_DIR, "voorbeeldbestanden")
-CORRECT_PASSWORD = "1nt3rfl0n"
-VALID_ADMIN_PASSWORDS = {"1nt3rfl0n", "laas2026", "Interflon2026"}
+
+VALID_ADMIN_PASSWORDS = {"laas2026", "Interflon2026"}
 
 LOGO_EXTENSIONS = ['png', 'jpg', 'jpeg', 'svg', 'webp']
 
@@ -43,7 +43,7 @@ class DossierStore:
         if not password:
             return False
         p = password.strip()
-        return p == CORRECT_PASSWORD or p in VALID_ADMIN_PASSWORDS
+        return p in VALID_ADMIN_PASSWORDS
 
     # =========================================================================
     # LOGO MANAGEMENT
