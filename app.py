@@ -10,7 +10,7 @@ from flask import Flask, render_template, request, jsonify, send_file
 
 from werkzeug.utils import secure_filename
 
-from backend.dossier_store import DossierStore, CORRECT_PASSWORD
+from backend.dossier_store import DossierStore
 
 from backend.pricelist_engine import get_tier_price, parse_excel_pricelist, apply_discount, add_custom_article
 
