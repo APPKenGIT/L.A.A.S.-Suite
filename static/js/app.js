@@ -66,7 +66,7 @@ const CloudDB = {
   },
   async getCollection(collection) {
     try {
-      const res = await fetch(`${FIRESTORE_BASE}/${collection}`);
+      const res = await fetch(`${FIRESTORE_BASE}/${collection}?pageSize=300`);
       if (!res.ok) return [];
       const data = await res.json();
       return (data.documents || []).map(doc => {
@@ -142,6 +142,17 @@ const CloudDB = {
         points_count: points.length,
         points_json: JSON.stringify(points)
       });
+    }
+  },
+  async deleteDoc(collection, id) {
+    try {
+      const url = `${FIRESTORE_BASE}/${collection}/${encodeURIComponent(id)}`;
+      const res = await fetch(url, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw new Error(`Firestore HTTP ${res.status}`);
+      return true;
+    } catch (e) {
+      console.error(`CloudDB.deleteDoc(${collection}, ${id}) error:`, e);
+      throw e;
     }
   },
   async saveDocument(collection, id, data) {
@@ -1593,18 +1604,27 @@ const app = createApp({
     const fetchHierarchy = async () => {
       if (isCloudMode) {
         try {
-          const docs = await CloudDB.getCollection('dossiers');
+          const [docs, metaDocs] = await Promise.all([
+            CloudDB.getCollection('dossiers'),
+            CloudDB.getCollection('customer_meta')
+          ]);
+          const logoByCust = {};
+          (metaDocs || []).forEach(m => {
+            const cName = m.customer || m._id;
+            if (cName && m.logo_url) logoByCust[cName] = m.logo_url;
+          });
           const newHierarchy = {};
           const newMeta = {};
           docs.forEach((fields) => {
+            if (fields.archived === true || fields.archived === 'true') return;
             const cust = fields.customer;
             const dept = fields.department;
             const con = fields.contract_name;
             if (!cust || !dept || !con) return;
             newMeta[cust] = {
               customer: cust,
-              has_logo: false,
-              logo_url: null,
+              has_logo: !!logoByCust[cust],
+              logo_url: logoByCust[cust] || null,
               initials: cust.substring(0, 2).toUpperCase()
             };
             if (!newHierarchy[cust]) newHierarchy[cust] = {};
@@ -1650,7 +1670,23 @@ const app = createApp({
     const fetchArchive = async () => {
 
       if (isCloudMode) {
-        archiveData.value = { customers: [], departments: [], contracts: [] };
+        try {
+          const docs = await CloudDB.getCollection('dossiers');
+          const contracts = [];
+          docs.forEach(fields => {
+            if (fields.archived === true || fields.archived === 'true') {
+              contracts.push({
+                customer: fields.customer,
+                department: fields.department,
+                contract_name: fields.contract_name,
+                archived_at: fields.archived_at || ''
+              });
+            }
+          });
+          archiveData.value = { customers: [], departments: [], contracts };
+        } catch (e) {
+          archiveData.value = { customers: [], departments: [], contracts: [] };
+        }
         return;
       }
 
@@ -1773,6 +1809,51 @@ const app = createApp({
       formData.append('file', file);
 
       uploadingLogo.value = true;
+
+      if (isCloudMode) {
+        try {
+          const dataUrl = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+              const img = new Image();
+              img.onload = () => {
+                const maxDim = 200;
+                const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(img.width * scale));
+                canvas.height = Math.max(1, Math.round(img.height * scale));
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL('image/png'));
+              };
+              img.onerror = reject;
+              img.src = ev.target.result;
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+          await CloudDB.setDoc('customer_meta', customer, {
+            customer,
+            has_logo: true,
+            logo_url: dataUrl
+          });
+          if (customerMeta.value[customer]) {
+            customerMeta.value[customer].has_logo = true;
+            customerMeta.value[customer].logo_url = dataUrl;
+          }
+          if (dossier.value && dossier.value.customer === customer) {
+            dossier.value.customer_logo_url = dataUrl;
+          }
+          showToast(`Logo voor ${customer} succesvol opgeslagen!`);
+        } catch (err) {
+          console.error('Cloud logo upload error:', err);
+          alert('Fout bij opslaan logo in de cloud.');
+        } finally {
+          uploadingLogo.value = false;
+          event.target.value = '';
+        }
+        return;
+      }
 
       try {
 
@@ -2205,230 +2286,201 @@ const app = createApp({
     // Archive & Delete
 
     const archiveContract = async (customer, department, contract_name) => {
-
       if (!confirm(`Contract '${contract_name}' archiveren?`)) return;
-
-      try {
-
-        const res = await fetch('/api/archive/item', {
-
-          method: 'POST',
-
-          headers: { 'Content-Type': 'application/json' },
-
-          body: JSON.stringify({ level: 'contract', customer, department, contract_name })
-
-        });
-
-        if (res.ok) {
-
+      if (isCloudMode) {
+        try {
+          const docId = CloudDB.makeDocId(customer, department, contract_name);
+          await CloudDB.updateDoc('dossiers', docId, { archived: true, archived_at: new Date().toISOString() });
           showToast(`Contract '${contract_name}' verplaatst naar Archief.`);
-
           await fetchHierarchy();
-
-      await fetchGlobalPriceList();
-
-      await fetchStandardPackages();
-
-      await fetchSuiteSettings();
-
           await fetchArchive();
-
+        } catch (e) {
+          alert('Fout bij archiveren contract in cloud: ' + (e.message || e));
         }
-
-      } catch (e) {
-
-        alert('Fout bij archiveren contract');
-
+        return;
       }
-
+      try {
+        const res = await fetch('/api/archive/item', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ level: 'contract', customer, department, contract_name })
+        });
+        if (res.ok) {
+          showToast(`Contract '${contract_name}' verplaatst naar Archief.`);
+          await fetchHierarchy();
+          await fetchGlobalPriceList();
+          await fetchStandardPackages();
+          await fetchSuiteSettings();
+          await fetchArchive();
+        }
+      } catch (e) {
+        alert('Fout bij archiveren contract');
+      }
     };
 
     const archiveDepartment = async (customer, department) => {
-
       if (!confirm(`Afdeling '${department}' en alle onderliggende contracten archiveren?`)) return;
-
-      try {
-
-        const res = await fetch('/api/archive/item', {
-
-          method: 'POST',
-
-          headers: { 'Content-Type': 'application/json' },
-
-          body: JSON.stringify({ level: 'department', customer, department })
-
-        });
-
-        if (res.ok) {
-
+      if (isCloudMode) {
+        try {
+          const docs = await CloudDB.getCollection('dossiers');
+          const targets = docs.filter(d => d.customer === customer && d.department === department && d.contract_name);
+          await Promise.all(targets.map(d => CloudDB.updateDoc('dossiers', d._id || CloudDB.makeDocId(d.customer, d.department, d.contract_name), { archived: true, archived_at: new Date().toISOString() })));
           showToast(`Afdeling '${department}' verplaatst naar Archief.`);
-
           await fetchHierarchy();
-
-      await fetchGlobalPriceList();
-
-      await fetchStandardPackages();
-
-      await fetchSuiteSettings();
-
           await fetchArchive();
-
+        } catch (e) {
+          alert('Fout bij archiveren afdeling in cloud: ' + (e.message || e));
         }
-
-      } catch (e) {
-
-        alert('Fout bij archiveren afdeling');
-
+        return;
       }
-
+      try {
+        const res = await fetch('/api/archive/item', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ level: 'department', customer, department })
+        });
+        if (res.ok) {
+          showToast(`Afdeling '${department}' verplaatst naar Archief.`);
+          await fetchHierarchy();
+          await fetchGlobalPriceList();
+          await fetchStandardPackages();
+          await fetchSuiteSettings();
+          await fetchArchive();
+        }
+      } catch (e) {
+        alert('Fout bij archiveren afdeling');
+      }
     };
 
     const archiveCustomer = async (customer) => {
-
       if (!confirm(`Klant '${customer}' en alle onderliggende afdelingen archiveren?`)) return;
-
-      try {
-
-        const res = await fetch('/api/archive/item', {
-
-          method: 'POST',
-
-          headers: { 'Content-Type': 'application/json' },
-
-          body: JSON.stringify({ level: 'customer', customer })
-
-        });
-
-        if (res.ok) {
-
+      if (isCloudMode) {
+        try {
+          const docs = await CloudDB.getCollection('dossiers');
+          const targets = docs.filter(d => d.customer === customer && d.contract_name);
+          await Promise.all(targets.map(d => CloudDB.updateDoc('dossiers', d._id || CloudDB.makeDocId(d.customer, d.department, d.contract_name), { archived: true, archived_at: new Date().toISOString() })));
           showToast(`Klant '${customer}' verplaatst naar Archief.`);
-
           await fetchHierarchy();
-
-      await fetchGlobalPriceList();
-
-      await fetchStandardPackages();
-
-      await fetchSuiteSettings();
-
           await fetchArchive();
-
+        } catch (e) {
+          alert('Fout bij archiveren klant in cloud: ' + (e.message || e));
         }
-
-      } catch (e) {
-
-        alert('Fout bij archiveren klant');
-
+        return;
       }
-
+      try {
+        const res = await fetch('/api/archive/item', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ level: 'customer', customer })
+        });
+        if (res.ok) {
+          showToast(`Klant '${customer}' verplaatst naar Archief.`);
+          await fetchHierarchy();
+          await fetchGlobalPriceList();
+          await fetchStandardPackages();
+          await fetchSuiteSettings();
+          await fetchArchive();
+        }
+      } catch (e) {
+        alert('Fout bij archiveren klant');
+      }
     };
 
     const restoreArchivedItem = async (level, customer, department = null, contract_name = null) => {
-
-      try {
-
-        const res = await fetch('/api/restore/item', {
-
-          method: 'POST',
-
-          headers: { 'Content-Type': 'application/json' },
-
-          body: JSON.stringify({ level, customer, department, contract_name })
-
-        });
-
-        if (res.ok) {
-
+      if (isCloudMode) {
+        try {
+          const docs = await CloudDB.getCollection('dossiers');
+          const targets = docs.filter(d => {
+            if (d.customer !== customer) return false;
+            if (level === 'department' && d.department !== department) return false;
+            if (level === 'contract' && (d.department !== department || d.contract_name !== contract_name)) return false;
+            return true;
+          });
+          await Promise.all(targets.map(d => CloudDB.updateDoc('dossiers', d._id || CloudDB.makeDocId(d.customer, d.department, d.contract_name), { archived: false })));
           showToast(`${level.toUpperCase()} succesvol hersteld naar actieve lijst!`);
-
           await fetchHierarchy();
-
-      await fetchGlobalPriceList();
-
-      await fetchStandardPackages();
-
-      await fetchSuiteSettings();
-
           await fetchArchive();
-
+        } catch (e) {
+          alert('Fout bij herstellen uit archief in cloud: ' + (e.message || e));
         }
-
-      } catch (e) {
-
-        alert('Fout bij herstellen uit archief');
-
+        return;
       }
-
+      try {
+        const res = await fetch('/api/restore/item', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ level, customer, department, contract_name })
+        });
+        if (res.ok) {
+          showToast(`${level.toUpperCase()} succesvol hersteld naar actieve lijst!`);
+          await fetchHierarchy();
+          await fetchGlobalPriceList();
+          await fetchStandardPackages();
+          await fetchSuiteSettings();
+          await fetchArchive();
+        }
+      } catch (e) {
+        alert('Fout bij herstellen uit archief');
+      }
     };
 
     const confirmPermanentDelete = (level, customer, department = null, contract_name = null) => {
-
       if (!isUnlocked.value) {
-
         showPasswordModal.value = true;
-
         showToast('Beheerderswachtwoord vereist om items definitief te wissen');
-
         return;
-
       }
-
       deleteTarget.value = { level, customer, department, contract_name };
-
       showDeleteConfirmModal.value = true;
-
     };
 
     const executePermanentDelete = async () => {
-
       deletingItem.value = true;
-
-      try {
-
-        const res = await fetch('/api/archive/permanent_delete', {
-
-          method: 'POST',
-
-          headers: { 'Content-Type': 'application/json' },
-
-          body: JSON.stringify(deleteTarget.value)
-
-        });
-
-        if (res.ok) {
-
-          showToast(`Definitief verwijderd van schijf.`);
-
+      if (isCloudMode) {
+        try {
+          const { level, customer, department, contract_name } = deleteTarget.value || {};
+          const docs = await CloudDB.getCollection('dossiers');
+          const targets = docs.filter(d => {
+            if (d.customer !== customer) return false;
+            if (level === 'department' && d.department !== department) return false;
+            if (level === 'contract' && (d.department !== department || d.contract_name !== contract_name)) return false;
+            return true;
+          });
+          for (const d of targets) {
+            const docId = d._id || CloudDB.makeDocId(d.customer, d.department, d.contract_name);
+            await CloudDB.deleteDoc('dossiers', docId);
+            await CloudDB.deleteDoc('dossier_points', docId);
+          }
+          showToast(`Definitief verwijderd uit de cloud.`);
           showDeleteConfirmModal.value = false;
-
           await fetchArchive();
-
-        } else {
-
-          const err = await res.json();
-
-          alert(err.error || 'Fout bij definitief verwijderen');
-
+        } catch (e) {
+          alert('Fout bij definitief verwijderen in cloud: ' + (e.message || e));
+        } finally {
+          deletingItem.value = false;
         }
-
-      } catch (e) {
-
-        alert('Netwerkfout bij definitief verwijderen');
-
-      } finally {
-
-        deletingItem.value = false;
-
+        return;
       }
-
+      try {
+        const res = await fetch('/api/archive/permanent_delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(deleteTarget.value)
+        });
+        if (res.ok) {
+          showToast(`Definitief verwijderd van schijf.`);
+          showDeleteConfirmModal.value = false;
+          await fetchArchive();
+        } else {
+          const err = await res.json();
+          alert(err.error || 'Fout bij definitief verwijderen');
+        }
+      } catch (e) {
+        alert('Netwerkfout bij definitief verwijderen');
+      } finally {
+        deletingItem.value = false;
+      }
     };
-
-    // =========================================================================
-
-    // RENAME CUSTOMER, DEPARTMENT, CONTRACT (BEHEERDERSMODUS + DUBBELE CHECK)
-
-    // =========================================================================
 
     const openRenameModal = (level, customer, department = null, contract_name = null) => {
 
@@ -2497,6 +2549,57 @@ const app = createApp({
       renamingItem.value = true;
 
       renameError.value = '';
+
+      if (isCloudMode) {
+        try {
+          const docs = await CloudDB.getCollection('dossiers');
+          const targets = docs.filter(d => {
+            if (d.customer !== target.customer) return false;
+            if (target.level === 'department' && d.department !== target.department) return false;
+            if (target.level === 'contract' && (d.department !== target.department || d.contract_name !== target.contract_name)) return false;
+            return true;
+          });
+          for (const d of targets) {
+            const oldId = d._id || CloudDB.makeDocId(d.customer, d.department, d.contract_name);
+            const newCust = target.level === 'customer' ? trimmedNew : d.customer;
+            const newDept = target.level === 'department' ? trimmedNew : d.department;
+            const newCon = target.level === 'contract' ? trimmedNew : d.contract_name;
+            const newId = CloudDB.makeDocId(newCust, newDept, newCon);
+            let dJson = {};
+            try { dJson = d.dossier_json ? JSON.parse(d.dossier_json) : {}; } catch (err) { dJson = {}; }
+            dJson.customer = newCust;
+            dJson.department = newDept;
+            dJson.contract_name = newCon;
+            if (dJson.settings) {
+              dJson.settings.customer = newCust;
+              dJson.settings.department = newDept;
+              dJson.settings.contract_name = newCon;
+            }
+            const ptsDoc = await CloudDB.getDoc('dossier_points', oldId);
+            await CloudDB.setDoc('dossiers', newId, {
+              ...d,
+              customer: newCust,
+              department: newDept,
+              contract_name: newCon,
+              dossier_json: JSON.stringify(dJson),
+              updated_at: new Date().toISOString()
+            });
+            if (ptsDoc) {
+              await CloudDB.setDoc('dossier_points', newId, ptsDoc);
+              if (newId !== oldId) await CloudDB.deleteDoc('dossier_points', oldId);
+            }
+            if (newId !== oldId) await CloudDB.deleteDoc('dossiers', oldId);
+          }
+          showToast(`${target.level.toUpperCase()} succesvol hernoemd naar '${trimmedNew}'!`);
+          showRenameModal.value = false;
+          await fetchHierarchy();
+        } catch (e) {
+          renameError.value = 'Fout bij hernoemen in cloud: ' + (e.message || e);
+        } finally {
+          renamingItem.value = false;
+        }
+        return;
+      }
 
       try {
 
@@ -6812,6 +6915,38 @@ const app = createApp({
 
       generatingRenewal.value = true;
 
+      if (isCloudMode) {
+        try {
+          const pts = dossier.value?.ilac_calculation?.points || [];
+          const tasks = [];
+          pts.forEach((pt, idx) => {
+            (pt.tasks || []).forEach((t, tIdx) => {
+              tasks.push({
+                task_key: `${idx}_${tIdx}`,
+                machine: pt.machine_name || pt.asset || 'Installatie',
+                point_name: pt.point_name || pt.lubrication_point || '',
+                product: pt.product_name || '',
+                task_name: t.task_name || '',
+                interval_days: t.interval_days || 365,
+                include_in_concept: true
+              });
+            });
+          });
+          dossier.value.renewal_concept = {
+            ...renewalForm.value,
+            generated_at: new Date().toISOString(),
+            tasks
+          };
+          await CloudDB.saveDossierFull(selectedCustomer.value, selectedDepartment.value, selectedContract.value, dossier.value, false);
+          showToast('Concept contractverlenging gegenereerd!');
+        } catch (err) {
+          alert('Fout bij genereren verlengingsconcept in cloud');
+        } finally {
+          generatingRenewal.value = false;
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch(`/api/contract/${encodeURIComponent(selectedCustomer.value)}/${encodeURIComponent(selectedDepartment.value)}/${encodeURIComponent(selectedContract.value)}/renewal/create_concept`, {
@@ -6849,6 +6984,14 @@ const app = createApp({
     const toggleRenewalTask = async (taskKey, includeInConcept) => {
 
       if (!dossier.value) return;
+
+      if (isCloudMode) {
+        const tasks = dossier.value?.renewal_concept?.tasks || [];
+        const t = tasks.find(x => x.task_key === taskKey);
+        if (t) t.include_in_concept = !!includeInConcept;
+        await CloudDB.saveDossierFull(selectedCustomer.value, selectedDepartment.value, selectedContract.value, dossier.value, false);
+        return;
+      }
 
       try {
 
@@ -7891,6 +8034,27 @@ const app = createApp({
 
       if (!confirm('Weet u zeker dat u deze urenregistratie wilt verwijderen?')) return;
 
+      if (isCloudMode) {
+        try {
+          const docId = CloudDB.makeDocId(trackingCustomer.value, trackingDepartment.value, trackingContract.value);
+          const docData = await CloudDB.getDoc('dossiers', docId);
+          if (docData) {
+            let dJson = docData.dossier_json ? JSON.parse(docData.dossier_json) : docData;
+            dJson.tracking = dJson.tracking || {};
+            dJson.tracking.hours_log = dJson.tracking.hours_log || {};
+            if (Array.isArray(dJson.tracking.hours_log[category])) {
+              dJson.tracking.hours_log[category] = dJson.tracking.hours_log[category].filter(x => x.id !== itemId);
+            }
+            await CloudDB.updateDoc('dossiers', docId, { dossier_json: JSON.stringify(dJson) });
+            trackingData.value = dJson.tracking;
+            showToast('Urenregel verwijderd.', 'info');
+          }
+        } catch (e) {
+          alert('Fout bij verwijderen urenregel in cloud');
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch(`/api/contract/${encodeURIComponent(trackingCustomer.value)}/${encodeURIComponent(trackingDepartment.value)}/${encodeURIComponent(trackingContract.value)}/tracking/hours/${encodeURIComponent(category)}/${encodeURIComponent(itemId)}`, {
@@ -7928,6 +8092,25 @@ const app = createApp({
     // Facturatie Maand Toggle
 
     const toggleInvoiceMonth = async (monthIndex, currentInvoiced) => {
+
+      if (isCloudMode) {
+        try {
+          const docId = CloudDB.makeDocId(trackingCustomer.value, trackingDepartment.value, trackingContract.value);
+          const docData = await CloudDB.getDoc('dossiers', docId);
+          if (docData) {
+            let dJson = docData.dossier_json ? JSON.parse(docData.dossier_json) : docData;
+            dJson.tracking = dJson.tracking || {};
+            dJson.tracking.invoicing = dJson.tracking.invoicing || {};
+            dJson.tracking.invoicing[String(monthIndex)] = !currentInvoiced;
+            await CloudDB.updateDoc('dossiers', docId, { dossier_json: JSON.stringify(dJson) });
+            trackingData.value = dJson.tracking;
+            showToast(`Maand ${monthIndex + 1} status bijgewerkt!`, 'success');
+          }
+        } catch (e) {
+          alert('Fout bij aanpassen facturatie in cloud');
+        }
+        return;
+      }
 
       try {
 
@@ -8009,6 +8192,29 @@ const app = createApp({
 
       }
 
+      if (isCloudMode) {
+        try {
+          const docId = CloudDB.makeDocId(trackingCustomer.value, trackingDepartment.value, trackingContract.value);
+          const docData = await CloudDB.getDoc('dossiers', docId);
+          if (docData) {
+            let dJson = docData.dossier_json ? JSON.parse(docData.dossier_json) : docData;
+            dJson.tracking = dJson.tracking || {};
+            dJson.tracking.out_of_fee_orders = dJson.tracking.out_of_fee_orders || [];
+            dJson.tracking.out_of_fee_orders.push({
+              id: 'oof_' + Date.now(),
+              ...newOutOfFeeForm.value
+            });
+            await CloudDB.updateDoc('dossiers', docId, { dossier_json: JSON.stringify(dJson) });
+            trackingData.value = dJson.tracking;
+            showAddOutOfFeeModal.value = false;
+            showToast('Extra bestelling buiten fee toegevoegd!', 'success');
+          }
+        } catch (e) {
+          alert('Fout bij opslaan order buiten fee in cloud');
+        }
+        return;
+      }
+
       try {
 
         const res = await fetch(`/api/contract/${encodeURIComponent(trackingCustomer.value)}/${encodeURIComponent(trackingDepartment.value)}/${encodeURIComponent(trackingContract.value)}/tracking/out-of-fee`, {
@@ -8052,6 +8258,24 @@ const app = createApp({
     const deleteOutOfFeeOrder = async (itemId) => {
 
       if (!confirm('Weet u zeker dat u deze order buiten fee wilt verwijderen?')) return;
+
+      if (isCloudMode) {
+        try {
+          const docId = CloudDB.makeDocId(trackingCustomer.value, trackingDepartment.value, trackingContract.value);
+          const docData = await CloudDB.getDoc('dossiers', docId);
+          if (docData) {
+            let dJson = docData.dossier_json ? JSON.parse(docData.dossier_json) : docData;
+            dJson.tracking = dJson.tracking || {};
+            dJson.tracking.out_of_fee_orders = (dJson.tracking.out_of_fee_orders || []).filter(x => x.id !== itemId);
+            await CloudDB.updateDoc('dossiers', docId, { dossier_json: JSON.stringify(dJson) });
+            trackingData.value = dJson.tracking;
+            showToast('Order buiten fee verwijderd.', 'info');
+          }
+        } catch (e) {
+          alert('Fout bij verwijderen order in cloud');
+        }
+        return;
+      }
 
       try {
 
